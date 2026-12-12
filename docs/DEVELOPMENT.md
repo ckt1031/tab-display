@@ -28,9 +28,21 @@ Run `./mac/build.sh --dmg` from the repo root to create the app, standalone APK 
 in `mac/dist` without replacing an installed copy. Set `ANDROID_HOME` if the SDK is outside
 the default location. Run `(cd mac && swift test)` to check resolution fallback and session startup.
 
-`build.sh` signs with `SIGN_IDENTITY` if set (Developer ID, hardened runtime). Otherwise it uses a local
-self-signed identity in `mac/signing/dev.keychain-db` (not committed), which keeps Screen Recording and
-Accessibility grants valid across rebuilds. If neither is present it signs ad-hoc.
+### Local Mac signing
+
+Run `./mac/setup-local-signing.sh` once before building for personal use. It creates or reuses
+a self-signed **TabDisplay Dev** certificate in your login Keychain and records its public
+fingerprint in the ignored file `mac/signing/identity.sha1`. The private key stays in Keychain.
+When macOS asks whether `codesign` can use that key, choose **Always Allow** if you want future
+builds to use it without prompting.
+
+Switching from an ad-hoc build may require granting Screen Recording and Accessibility again.
+Keep the same certificate and bundle identifier so macOS can recognize later builds.
+If you clone the repo again on this Mac, run the setup script again to reuse the certificate.
+
+`SIGN_IDENTITY` takes priority for Developer ID distribution. Otherwise the build uses the
+pinned login Keychain identity, then the legacy `mac/signing/dev.keychain-db` if configured.
+A configured signing failure stops the build. With neither configured, the build is ad-hoc.
 
 ## Publishing
 

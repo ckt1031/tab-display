@@ -8,8 +8,8 @@
 #
 # Signing:
 #   SIGN_IDENTITY="Developer ID Application: Name (TEAMID)"  → hardened runtime + timestamp (distribution)
-#   else the local self-signed "TabDisplay Dev" identity in signing/dev.keychain-db (development;
-#   stable across rebuilds so Screen Recording / Accessibility grants persist); else ad-hoc.
+#   else the login Keychain identity pinned by setup-local-signing.sh, then the legacy
+#   signing/dev.keychain-db. Without local configuration the build is ad-hoc.
 # Notarization (needs SIGN_IDENTITY and --dmg):
 #   App Store Connect API key (recommended):
 #     xcrun notarytool store-credentials tabdisplay --key AuthKey_XXXX.p8 --key-id XXXX --issuer UUID
@@ -133,18 +133,33 @@ sign() {  # sign <path> [extra codesign args]
     fi
 }
 
+DEV_HASH=""
 KC="$PWD/signing/dev.keychain-db"
-if [[ -z "${SIGN_IDENTITY:-}" && -f "$KC" ]]; then
+if [[ -z "${SIGN_IDENTITY:-}" && -f signing/identity.sha1 ]]; then
+    KC="$HOME/Library/Keychains/login.keychain-db"
+    DEV_HASH=$(<signing/identity.sha1)
+    if [[ ! "$DEV_HASH" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+        echo "Invalid local signing fingerprint. Check mac/signing/identity.sha1." >&2
+        exit 1
+    fi
+elif [[ -z "${SIGN_IDENTITY:-}" && -f "$KC" ]]; then
     # codesign only searches keychains on the user's search list: add ours for the duration.
     ORIG=("${(@f)$(security list-keychains -d user | sed -e 's/^ *"//' -e 's/"$//')}")
     security list-keychains -d user -s "${ORIG[@]}" "$KC"
     trap 'security list-keychains -d user -s "${ORIG[@]}"' EXIT
     security unlock-keychain -p tabdisplay "$KC"
     DEV_HASH=$(security find-identity -p codesigning "$KC" | awk '/TabDisplay Dev/{print $2; exit}')
+    if [[ -z "$DEV_HASH" ]]; then
+        echo "TabDisplay Dev signing identity missing in $KC." >&2
+        exit 1
+    fi
 fi
 sign "$APP/Contents/Frameworks/libusb-1.0.0.dylib"
 sign "$APP"
 codesign --verify --strict --deep "$APP"
+if [[ -n "$DEV_HASH" ]]; then
+    codesign --verify -R="identifier \"com.alexgwyn.tabdisplay.mac\" and certificate leaf = H\"$DEV_HASH\"" "$APP"
+fi
 codesign -dv "$APP" 2>&1 | grep -E "^Authority|Signature=|flags" | head -3 || true
 echo "built $APP ($VERSION build $BUILD)"
 
