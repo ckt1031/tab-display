@@ -5,14 +5,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "protocol_constants.h"
-#ifndef NDEBUG
 #include "vsync.h"
 
 VsyncTracker& vsync() {
     static VsyncTracker* v = [] { auto* t = new VsyncTracker; t->start(); return t; }();
     return *v;
 }
-#endif
 using namespace proto;
 
 Session::Session(int fd, bool usb, const DeviceInfo& dev, StateFn onState)
@@ -117,7 +115,6 @@ void Session::configureDecoder() {
     Decoder::Callbacks cb;
     cb.onOutput = [this](uint32_t seq, int64_t t, bool rendered) {
         decoderErrors_ = 0;
-#ifndef NDEBUG
         FrameRec r;
         {
             std::lock_guard<std::mutex> l(fm_);
@@ -135,13 +132,11 @@ void Session::configureDecoder() {
         } else {
             frameShown(seq, vsync().estimatePresent(t));  // through SurfaceFlinger's queue
         }
-#endif
     };
     cb.onError = [this] {
         if (decoderErrors_++ % 50 == 0) LOGE("decoder error (%d)", decoderErrors_.load());
     };
     const bool hevc = cfgCodec_ == Codec::HEVC;
-#ifndef NDEBUG
     char mode[80];
     snprintf(mode, sizeof mode, "%s %ux%u@%u ", hevc ? "HEVC" : "H.264", cfgW, cfgH, cfgFps_);
     auto report = [&](const std::string& detail) {
@@ -149,35 +144,26 @@ void Session::configureDecoder() {
         LOGI("%s", message.c_str());
         send(MsgType::DECODER_STATUS, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size());
     };
-#endif
     releaseDecoder();
     const auto candidates = dev_.decoderCandidates(hevc, cfgW, cfgH, cfgFps_);
-#ifndef NDEBUG
     for (const auto& candidate : candidates)
         report(candidate.name + " " + candidate.report);
 
     std::string result = "no hardware decoder found";
-#endif
     bool ok = false;
     for (const auto& candidate : candidates) {
         std::string diagnostic;
         ok = decoder_.configure(window_, candidate.name, hevc, cfgW, cfgH, cfgFps_, cfgFullRange_, cb, diagnostic);
-#ifndef NDEBUG
         result = candidate.name + " " + diagnostic;
         report(result);
-#endif
         if (ok) break;
     }
-#ifndef NDEBUG
     if (candidates.empty()) report(result);
-#endif
     if (!ok) {
         const uint32_t rejected[] = {cfgCodec_, cfgW, cfgH, cfgSession_};
         send(MsgType::CONFIG_REJECTED, 0, reinterpret_cast<const uint8_t*>(rejected), sizeof rejected);
-#ifndef NDEBUG
         std::lock_guard<std::mutex> pl(pm_);
         decoderFailure_ = mode + result;
-#endif
     }
     waitKeyframe_ = true;
     lastKfRequest_ = 0;
@@ -187,13 +173,10 @@ void Session::configureDecoder() {
 // Called with dm_ held.
 void Session::releaseDecoder() {
     decoder_.release();
-#ifndef NDEBUG
     std::lock_guard<std::mutex> pl(pm_);
     decoderFailure_.clear();
-#endif
 }
 
-#ifndef NDEBUG
 void Session::frameShown(uint32_t seq, int64_t shownNs) {
     FrameRec r;
     {
@@ -216,20 +199,15 @@ void Session::frameShown(uint32_t seq, int64_t shownNs) {
     memcpy(p, &seq, 4); memcpy(p + 4, &r.recv, 8); memcpy(p + 12, &r.decoded, 8); memcpy(p + 20, &shownNs, 8);
     send(MsgType::FRAME_STATS, 0, p, sizeof p);
 }
-#endif
 void Session::onVideo(uint8_t flags, uint32_t seq, int64_t ts, const uint8_t* p, size_t n, int64_t recvNs) {
-#ifndef NDEBUG
     bytes_ += n;
-#endif
     bool key = flags & VideoFlag::KEYFRAME;
     if (n < kVideoTrailerSize) return;
     size_t au = n - kVideoTrailerSize;
-#ifndef NDEBUG
     {
         std::lock_guard<std::mutex> l(fm_);
         frames_[seq % frames_.size()] = {seq, ts, rd<int64_t>(p + au), rd<int64_t>(p + au + 8), recvNs, 0, uint32_t(n)};
     }
-#endif
     std::lock_guard<std::mutex> l(dm_);
     if (decoderErrors_ >= 20 && window_ && haveConfig_) {
         // The decoder keeps failing (e.g. its surface went bad): rebuild it and start from a keyframe.
@@ -241,10 +219,8 @@ void Session::onVideo(uint8_t flags, uint32_t seq, int64_t ts, const uint8_t* p,
     bool gap = lastVideoSeq_ >= 0 && int64_t(seq) != lastVideoSeq_ + 1;
     lastVideoSeq_ = seq;
     if (!decoder_.configured()) {
-#ifndef NDEBUG
         // A missing surface is transient. Count frames lost to a reported setup failure.
         if (haveConfig_ && window_) dropped_++;
-#endif
         return;
     }
     if (gap && !key) {
@@ -313,13 +289,11 @@ void Session::handle(uint8_t type, uint8_t flags, uint32_t seq, int64_t ts, cons
         cfgW = w;
         cfgH = h;
         cfgFps_ = fps;
-#ifndef NDEBUG
         {
             std::lock_guard<std::mutex> pl(pm_);
             hudMode_ = std::to_string(w) + "x" + std::to_string(h) + (codec == Codec::HEVC ? " HEVC" : " H.264");
             decoderFailure_.clear();
         }
-#endif
         LOGI("CONFIG codec=%u %ux%u fps=%u fullRange=%u", cfgCodec_, cfgW, cfgH, cfgFps_, rd<uint32_t>(p + 16));
         // A CONFIG also proves a Mac is streaming to us (covers a missed HELLO).
         if (!peerUp_.exchange(true) && onState_) {
@@ -329,9 +303,7 @@ void Session::handle(uint8_t type, uint8_t flags, uint32_t seq, int64_t ts, cons
         }
         haveConfig_ = true;
         lastVideoSeq_ = -1;
-#ifndef NDEBUG
         wCapture_.clear(); wEncode_.clear(); wTransfer_.clear(); wDecode_.clear(); wPresent_.clear(); wTotal_.clear();
-#endif
         if (window_) configureDecoder();
         break;
     }
@@ -342,9 +314,7 @@ void Session::handle(uint8_t type, uint8_t flags, uint32_t seq, int64_t ts, cons
         break;
     }
     case MsgType::PONG:
-#ifndef NDEBUG
         if (n >= 24) clock_.add(rd<int64_t>(p), rd<int64_t>(p + 8), rd<int64_t>(p + 16), recvNs);
-#endif
         break;
     case MsgType::BYE: {
         LOGI("BYE from Mac");
@@ -478,7 +448,6 @@ void Session::writerLoop() {
     }
 }
 
-#ifndef NDEBUG
 std::string Session::hud() {
     int64_t t = now_ns();
     uint64_t r = rendered_, b = bytes_;
@@ -514,4 +483,3 @@ std::string Session::hud() {
     snprintf(s + k, sizeof s - k, "\nclock rtt %.2f ms", clock_.valid() ? clock_.rtt() * 1e-6 : 0.0);
     return s;
 }
-#endif

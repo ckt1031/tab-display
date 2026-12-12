@@ -243,7 +243,6 @@ JNIEXPORT jstring JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_macVersion(J
     return env->NewStringUTF(s ? s->peerVersion().c_str() : "");
 }
 
-#ifndef NDEBUG
 JNIEXPORT jstring JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_hudText(JNIEnv* env, jclass) {
     std::shared_ptr<Session> s;
     {
@@ -253,5 +252,4 @@ JNIEXPORT jstring JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_hudText(JNIE
     return env->NewStringUTF(s ? s->hud().c_str() : "no session");
 }
 
-#endif
 }  // extern "C"

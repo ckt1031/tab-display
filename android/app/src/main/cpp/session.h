@@ -84,7 +84,6 @@ private:
     std::atomic<bool> peerUp_{false};
     std::atomic<int64_t> lastRecvNs_{0};  // for detecting a Mac that vanished without BYE
 
-#ifndef NDEBUG
     // Per-frame timing, indexed by seq % 256 (all on the tablet clock except mac*).
     struct FrameRec { uint32_t seq; int64_t macDisplay, macCapture, macEncoded, recv, decoded; uint32_t bytes; };
     std::mutex fm_;
@@ -95,5 +94,4 @@ private:
     uint64_t hudLastRendered_ = 0, hudLastBytes_ = 0;
     int64_t hudLastNs_ = 0;
     double hudFps_ = 0, hudMbps_ = 0;
-#endif
 };

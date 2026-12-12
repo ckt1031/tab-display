@@ -114,7 +114,7 @@ class MainActivity : Activity() {
             background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 28f; setColor(0xE6B4560B.toInt()) }
             visibility = View.GONE
         }
-        if (BuildConfig.DEBUG) hud = TextView(this).apply {
+        hud = TextView(this).apply {
             setTextColor(Color.GREEN); setBackgroundColor(0xB0000000.toInt()); textSize = 13f
             typeface = android.graphics.Typeface.MONOSPACE; setPadding(16, 12, 16, 12)
             visibility = TextView.GONE
@@ -123,7 +123,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
             addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
             addView(status, FrameLayout.LayoutParams(-1, -1))
-            if (BuildConfig.DEBUG) addView(hud, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+            addView(hud, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
             addView(banner, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 48 })
         })
         window.insetsController?.apply {
@@ -153,9 +153,9 @@ class MainActivity : Activity() {
         }, RECEIVER_NOT_EXPORTED)
 
         refreshStatus()
-        if (BuildConfig.DEBUG) hudVisible = getPreferences(MODE_PRIVATE).getBoolean("hud", false)
+        hudVisible = getPreferences(MODE_PRIVATE).getBoolean("hud", false)
         handleIntent(intent)
-        if (BuildConfig.DEBUG) main.post(hudTick)
+        main.post(hudTick)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -178,7 +178,7 @@ class MainActivity : Activity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        if (BuildConfig.DEBUG && intent.hasExtra("hud")) {
+        if (intent.hasExtra("hud")) {
             hudVisible = intent.getBooleanExtra("hud", false)
             applyHud()
         }
@@ -365,7 +365,7 @@ class DisplayView(
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
-        if (BuildConfig.DEBUG && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && e.pointerCount == 3 && !isPen(e)) onThreeFingerTap()
+        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && e.pointerCount == 3 && !isPen(e)) onThreeFingerTap()
         if (isPen(e)) input.onPen(e) else input.onTouch(e)
         return true
     }
