@@ -34,7 +34,7 @@ hardware and scales it to fill the available area. Stylus and touch input go bac
 - **Retina sharp.** HiDPI at the tablet's native resolution (Sharpest is exact 2×, or choose More/Most space).
   Text is sharpened when the screen goes idle.
 - **Stylus with pressure and tilt.** Hover moves the pointer, and the side button right-clicks. It works in pressure-aware apps.
-- **Touch.** One- and two-finger scrolling with momentum, tap to click, two-finger tap to right-click.
+- **Touch.** One- and two-finger scrolling with momentum, tap to click, two-finger tap to right-click. Turn it off with **Allow touch from tablet** in the Mac menu if you only want the pen (or want to stop accidental touches) — the pen keeps working.
 - **Any orientation.** Rotate the tablet and the Mac's display reshapes in place. Split-screen works too.
 - **Hardware all the way.** ScreenCaptureKit → VideoToolbox H.264 or HEVC → USB → MediaCodec, with no CPU pixel copies.
   About 26 ms average from the Mac compositing a frame to it reaching the tablet's screen ([details](docs/RESULTS.md)).

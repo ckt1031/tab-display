@@ -10,6 +10,7 @@ struct SessionConfig {
     var codecPreference: CodecPreference
     var frameCapBytes: Int    // largest single frame; sized to transmit in ≤ 2 ms
     var idleRefinement: Bool
+    var allowTouch: Bool = true   // touch from the tablet; the pen is always allowed
 }
 
 /// What the tablet told us about itself in HELLO.
@@ -75,6 +76,7 @@ final class StreamSession {
     init(transport: Transport, config: SessionConfig) {
         self.transport = transport
         self.config = config
+        injector.setTouchEnabled(config.allowTouch)
     }
 
     var displayBounds: CGRect { displayID == 0 ? .zero : CGDisplayBounds(displayID) }
@@ -293,6 +295,11 @@ final class StreamSession {
 
     func updateIdleRefinement(_ enabled: Bool) {
         lock.withLock { config.idleRefinement = enabled }
+    }
+
+    func updateAllowTouch(_ enabled: Bool) {
+        lock.withLock { config.allowTouch = enabled }
+        injector.setTouchEnabled(enabled)
     }
 
     func updateBitrate(_ bps: Int) {

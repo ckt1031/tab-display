@@ -80,6 +80,7 @@ struct MenuView: View {
                 ForEach(BitratePreset.allCases) { Text("\($0.rawValue) (\($0.bps / 1_000_000) Mbps)").tag($0) }
             }
             Toggle("Connect automatically", isOn: $model.autoConnect)
+            Toggle("Allow touch from tablet", isOn: $model.allowTouch)
             Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.launchAtLogin = $0 }))
 
             DisclosureGroup("Advanced", isExpanded: $showAdvanced) {

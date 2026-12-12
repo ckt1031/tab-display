@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
 #endif
     @AppStorage("autoConnect") var autoConnect = true
     @AppStorage("idleRefinement") var idleRefinement = true { didSet { session?.updateIdleRefinement(idleRefinement) } }
+    @AppStorage("allowTouch") var allowTouch = true { didSet { session?.updateAllowTouch(allowTouch) } }
 
     private(set) var session: StreamSession?
     private var monitor: USBMonitor?
@@ -328,7 +329,8 @@ final class AppModel: ObservableObject {
 
     private func startSession(_ t: Transport, serial: String?) async {
         let cfg = SessionConfig(mode: mode, streamScale: streamScale, refresh: refresh, bitrate: bitrate.bps, codecPreference: codecPreference,
-                                frameCapBytes: t is AOATransport ? 160_000 : 250_000, idleRefinement: idleRefinement)
+                                frameCapBytes: t is AOATransport ? 160_000 : 250_000, idleRefinement: idleRefinement,
+                                allowTouch: allowTouch)
         let s = StreamSession(transport: t, config: cfg)
         streamNotice = nil
         s.onPanelChange = { [weak self] in self?.objectWillChange.send() }
@@ -404,6 +406,7 @@ final class AppModel: ObservableObject {
 
     private func applyDisplaySettings() {
         session?.update(mode: mode, refresh: refresh)
+        session?.updateAllowTouch(allowTouch)
     }
 
 #if DEBUG

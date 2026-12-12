@@ -10,7 +10,7 @@ final class SessionTests: XCTestCase {
         StreamSession(transport: SilentTransport(name: "test"),
                       config: SessionConfig(mode: .sharpest, streamScale: .native, refresh: 60,
                                             bitrate: 80_000_000, codecPreference: .h264,
-                                            frameCapBytes: 160_000, idleRefinement: true))
+                                            frameCapBytes: 160_000, idleRefinement: true, allowTouch: true))
     }
 
     func testFallback() throws {
@@ -54,6 +54,15 @@ final class SessionTests: XCTestCase {
         reject(stream.sessionID)
         await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
         XCTAssertEqual(replies, 1)
+    }
+
+    func testAllowTouchToggle() {
+        let stream = session()
+        XCTAssertTrue(stream.config.allowTouch)
+        stream.updateAllowTouch(false)
+        XCTAssertFalse(stream.config.allowTouch)
+        stream.updateAllowTouch(true)
+        XCTAssertTrue(stream.config.allowTouch)
     }
 
     @MainActor

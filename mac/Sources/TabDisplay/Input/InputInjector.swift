@@ -111,6 +111,8 @@ final class InputInjector {
     // MARK: touch → scroll / tap
 
     private let lock = NSLock()
+    /// Guarded by `lock`. When false, touch samples from the tablet are ignored; pen is unaffected.
+    private var touchEnabled = true
     private var fingers: [UInt8: CGPoint] = [:]
     private var gestureStart: Int64 = 0
     private var startCentroid = CGPoint.zero
@@ -124,10 +126,20 @@ final class InputInjector {
     private static let slop: CGFloat = 8          // points before a touch becomes a scroll
     private static let tapMaxNs: Int64 = 300_000_000
 
+    /// Enables or disables touch from the tablet. Disabling ends any in-progress touch
+    /// gesture so macOS is not left with a dangling scroll or momentum phase.
+    func setTouchEnabled(_ enabled: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard touchEnabled != enabled else { return }
+        touchEnabled = enabled
+        if !enabled { resetTouchGestureLocked() }
+    }
+
     func handleTouch(_ payload: Data) {
+        lock.lock(); defer { lock.unlock() }
+        guard touchEnabled else { return }
         var r = Reader(payload)
         let n = Int(r.u16())
-        lock.lock(); defer { lock.unlock() }
         for _ in 0..<n {
             let t = r.i64(), id = r.u8(), action = r.u8(), x = r.f32(), y = r.f32()
             touch(t: t, id: id, action: action, p: point(x, y))
@@ -245,5 +257,15 @@ final class InputInjector {
         momentum = nil
         m.cancel()
         scroll(dx: 0, dy: 0, phase: 0, momentum: 3)
+    }
+
+    // Must hold lock.
+    private func resetTouchGestureLocked() {
+        if scrolling { scroll(dx: 0, dy: 0, phase: 4, momentum: 0) }  // kCGScrollPhaseEnded
+        scrolling = false
+        fingers.removeAll()
+        maxFingers = 0
+        velocity = .zero
+        stopMomentum()
     }
 }
