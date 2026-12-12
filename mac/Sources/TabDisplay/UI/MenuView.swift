@@ -42,6 +42,32 @@ struct MenuView: View {
                     Text(model.modeLabel(m)).tag(m)
                 }
             }
+            Picker("Stream resolution", selection: $model.streamScale) {
+                ForEach(StreamScale.allCases, id: \.self) { scale in
+                    if isConnected, let panel = model.session?.peer.panel {
+                        let size = scale.size(for: panel)
+                        Text("\(scale.rawValue) (\(size.w) × \(size.h))").tag(scale)
+                    } else {
+                        Text(scale.rawValue).tag(scale)
+                    }
+                }
+            }
+            Picker("Codec", selection: $model.codecPreference) {
+                ForEach(CodecPreference.allCases, id: \.self) { choice in
+                    if isConnected, let peer = model.session?.peer {
+                        if choice == .auto {
+                            Text("Auto (\(choice.resolve(for: peer).label))").tag(choice)
+                        } else if choice.supported(by: peer) {
+                            Text(choice.rawValue).tag(choice)
+                        } else {
+                            Text("\(choice.rawValue) unavailable (using \(choice.resolve(for: peer).label))")
+                                .tag(choice).disabled(true)
+                        }
+                    } else {
+                        Text(choice.rawValue).tag(choice)
+                    }
+                }
+            }
             Picker("Quality", selection: $model.bitrate) {
                 ForEach(BitratePreset.allCases) { Text("\($0.rawValue) (\($0.bps / 1_000_000) Mbps)").tag($0) }
             }

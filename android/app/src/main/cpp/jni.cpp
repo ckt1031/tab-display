@@ -12,6 +12,7 @@ namespace {
 JavaVM* g_vm = nullptr;
 jclass g_bridge = nullptr;
 jmethodID g_onState = nullptr;
+jmethodID g_candidates = nullptr;
 
 std::mutex g_m;
 std::shared_ptr<Session> g_session;
@@ -96,6 +97,33 @@ std::string jstr(JNIEnv* env, jstring s) {
     return r;
 }
 
+std::vector<DeviceInfo::Candidate> decoderCandidates(bool hevc, int w, int h, int fps) {
+    std::vector<DeviceInfo::Candidate> result;
+    JNIEnv* env = nullptr;
+    bool attach = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK;
+    if (attach && g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return result;
+
+    auto pairs = static_cast<jobjectArray>(env->CallStaticObjectMethod(
+        g_bridge, g_candidates, jboolean(hevc), jint(w), jint(h), jint(fps)));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        LOGE("decoder capability query failed");
+    } else if (pairs) {
+        auto read = [&](jsize i) {
+            auto value = static_cast<jstring>(env->GetObjectArrayElement(pairs, i));
+            auto text = jstr(env, value);
+            env->DeleteLocalRef(value);
+            return text;
+        };
+        jsize count = env->GetArrayLength(pairs);
+        for (jsize i = 0; i + 1 < count; i += 2)
+            result.push_back({read(i), read(i + 1)});
+        env->DeleteLocalRef(pairs);
+    }
+    if (attach) g_vm->DetachCurrentThread();
+    return result;
+}
+
 }  // namespace
 
 extern "C" {
@@ -107,14 +135,16 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
     jclass c = env->FindClass("com/alexgwyn/tabdisplay/NativeBridge");
     g_bridge = static_cast<jclass>(env->NewGlobalRef(c));
     g_onState = env->GetStaticMethodID(g_bridge, "onSessionState", "(ZLjava/lang/String;)V");
+    g_candidates = env->GetStaticMethodID(g_bridge, "decoderCandidates", "(ZIII)[Ljava/lang/String;");
+    if (!g_candidates) return JNI_ERR;
     return JNI_VERSION_1_6;
 }
 
-JNIEXPORT void JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_init(JNIEnv* env, jclass, jstring decoder, jboolean lowLatency,
+JNIEXPORT void JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_init(JNIEnv* env, jclass, jboolean lowLatency,
                                                              jint w, jint h, jfloat refresh, jstring name, jint tcpPort,
                                                              jint codecMask, jint widthMm, jint heightMm, jstring appVersion) {
     static bool started = false;
-    g_dev.decoderName = jstr(env, decoder);
+    g_dev.decoderCandidates = decoderCandidates;
     g_dev.lowLatencyDecoder = lowLatency;
     g_dev.panelW = w;
     g_dev.panelH = h;

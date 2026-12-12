@@ -9,7 +9,8 @@
 #include "util.h"
 
 struct DeviceInfo {
-    std::string decoderName;
+    struct Candidate { std::string name, report; };
+    std::function<std::vector<Candidate>(bool hevc, int w, int h, int fps)> decoderCandidates;
     bool lowLatencyDecoder = false;
     int panelW = 0, panelH = 0;  // landscape pixels
     float refresh = 120;
@@ -68,7 +69,7 @@ private:
     ANativeWindow* window_ = nullptr;
     Decoder decoder_;
     bool haveConfig_ = false;
-    uint32_t cfgCodec_ = 0, cfgW = 0, cfgH = 0;
+    uint32_t cfgCodec_ = 0, cfgW = 0, cfgH = 0, cfgFps_ = 0;
     bool cfgFullRange_ = true;
     bool waitKeyframe_ = true;
     int64_t lastVideoSeq_ = -1;
@@ -76,6 +77,8 @@ private:
     bool resyncing_ = false;
     std::atomic<int> decoderErrors_{0};  // consecutive output errors; the reader rebuilds the decoder
     std::mutex pm_;
+    std::string hudMode_;          // guarded by pm_
+    std::string decoderFailure_;   // guarded by pm_ so HUD polling never waits on MediaCodec
     std::string peer_;             // guarded by pm_
     std::string peerVersion_;      // guarded by pm_
     std::atomic<bool> peerUp_{false};

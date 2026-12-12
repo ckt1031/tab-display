@@ -9,8 +9,6 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
-import android.media.MediaCodecInfo.CodecCapabilities
-import android.media.MediaCodecList
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -53,7 +51,10 @@ class MainActivity : Activity() {
     private val hudTick = object : Runnable {
         override fun run() {
             val text = NativeBridge.hudText()
-            if (hudVisible) hud.text = text
+            // Show initialization errors even when the user has hidden performance stats.
+            val show = hudVisible || text.startsWith("Decoder failed:")
+            if (show) hud.text = text
+            hud.visibility = if (show) View.VISIBLE else View.GONE
             val now = System.currentTimeMillis()
             if (now - lastHudLog > 2000 && status.visibility != View.VISIBLE) {
                 lastHudLog = now
@@ -217,17 +218,9 @@ class MainActivity : Activity() {
         val bounds = windowManager.currentWindowMetrics.bounds
         val w = bounds.width()
         val h = bounds.height()
-        // Hardware decoders this device has; the Mac picks HEVC if available, else H.264.
-        val codecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { !it.isEncoder && it.isHardwareAccelerated }
-        fun decoderFor(mime: String) = codecs.firstOrNull { it.supportedTypes.any { t -> t.equals(mime, true) } }
-        val hevc = decoderFor("video/hevc")
-        val avc = decoderFor("video/avc")
-        val codecMask = (if (hevc != null) CodecMask.HEVC else 0) or (if (avc != null) CodecMask.H264 else 0)
-        val lowLatency = hevc?.getCapabilitiesForType("video/hevc")?.isFeatureSupported(CodecCapabilities.FEATURE_LowLatency) ?: false
-        Log.i(TAG, "decoders: hevc=${hevc?.name} avc=${avc?.name} lowLatency=$lowLatency")
         val (widthMm, heightMm) = millimeters(w, h)
-        NativeBridge.init(hevc?.name ?: "", lowLatency, w, h, display!!.supportedModes.maxOf { it.refreshRate },
-            deviceName(), if (BuildConfig.DEBUG) TCP_PORT else 0, codecMask, widthMm, heightMm, BuildConfig.VERSION_NAME)
+        NativeBridge.init(HardwareDecoders.lowLatencyHevc, w, h, display!!.supportedModes.maxOf { it.refreshRate },
+            deviceName(), if (BuildConfig.DEBUG) TCP_PORT else 0, HardwareDecoders.mask, widthMm, heightMm, BuildConfig.VERSION_NAME)
     }
 
     /** Physical size of a w×h pixel area, so macOS gets the DPI right. */

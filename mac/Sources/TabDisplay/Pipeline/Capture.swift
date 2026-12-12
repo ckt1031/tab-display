@@ -10,7 +10,7 @@ struct CapturedFrame {
 }
 
 /// ScreenCaptureKit stream of the virtual display, delivering IOSurface-backed NV12 at the
-/// tablet's native resolution (the GPU scales "more space" modes down; the tablet never scales).
+/// selected stream resolution. The virtual display keeps its original desktop geometry.
 final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     var onFrame: ((CapturedFrame) -> Void)?
     var onIdle: (() -> Void)?

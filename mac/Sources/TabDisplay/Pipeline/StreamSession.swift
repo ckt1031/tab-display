@@ -4,9 +4,10 @@ import CoreVideo
 
 struct SessionConfig {
     var mode: DisplayMode
+    var streamScale: StreamScale
     var refresh: Int          // 120 or 60
     var bitrate: Int          // bits per second
-    var codec: CodecChoice
+    var codecPreference: CodecPreference
     var frameCapBytes: Int    // largest single frame; sized to transmit in ≤ 2 ms
     var idleRefinement: Bool
 }
@@ -116,7 +117,8 @@ final class StreamSession {
         }
         display = vd
         displayID = vd.displayID
-        try installEncoder(for: p.panel)
+        let size = config.streamScale.size(for: p.panel)
+        try installEncoder(for: size)
 
         let id = vd.displayID
         injector.displayBounds = { CGDisplayBounds(id) }
@@ -125,28 +127,18 @@ final class StreamSession {
         capture.onFrame = { [weak self] in self?.captured($0) }
         capture.onIdle = { [weak self] in self?.idle() }
         capture.onStop = { [weak self] err in DispatchQueue.main.async { self?.stop(reason: "capture stopped: \(err.localizedDescription)", sendBye: true) } }
-        try await capture.start(displayID: vd.displayID, width: p.panel.w, height: p.panel.h, fps: config.refresh)
+        try await capture.start(displayID: vd.displayID, width: size.w, height: size.h, fps: config.refresh)
         startPings()
+        streamReady = true
+        applyPendingStreamChanges()
     }
 
-    /// 60 Hz tablets: H.264 with VideoToolbox's low-latency rate control (Galaxy Tab S6 Lite: ~7.8 ms
-    /// encode at a steady 60 fps, vs ~10 ms and ~50 fps for HEVC, whose low-latency mode stalls).
-    /// Faster panels: HEVC with standard rate control (Galaxy Tab S9 at 120 Hz: ~100 fps, while
-    /// H.264 low-latency takes ~13 ms per 2560×1600 frame). `TD_CODEC=hevc|h264` overrides.
-    static func pickCodec(_ mask: UInt32, refresh: Double) -> CodecChoice {
-        let h264 = mask & UInt32(CodecMask.h264) != 0, hevc = mask & UInt32(CodecMask.hevc) != 0
-        switch ProcessInfo.processInfo.environment["TD_CODEC"] {
-        case "hevc": return hevc ? .hevc : .h264
-        case "h264": return h264 ? .h264 : .hevc
-        default: return (h264 && refresh < 61) || !hevc ? .h264 : .hevc
-        }
-    }
-
-    /// Replaces the encoder (start-up or resize). Output from a replaced encoder is ignored.
+    /// Replaces the encoder (start-up, resize or codec switch). Output from a replaced encoder is ignored.
     @MainActor
     private func installEncoder(for panel: (w: Int, h: Int)) throws {
-        let enc = try Encoder(codec: config.codec, width: panel.w, height: panel.h, fps: config.refresh, bitrate: config.bitrate,
-                              lowLatencyRC: config.codec == .h264 && ProcessInfo.processInfo.environment["TD_LLRC"] != "0")
+        let codec = config.codecPreference.resolve(for: peer)
+        let enc = try Encoder(codec: codec, width: panel.w, height: panel.h, fps: config.refresh, bitrate: config.bitrate,
+                              lowLatencyRC: codec == .h264 && ProcessInfo.processInfo.environment["TD_LLRC"] != "0")
         enc.setFrameCap(config.frameCapBytes)
         let old: Encoder? = lock.withLock {
             encoderGeneration += 1
@@ -165,34 +157,64 @@ final class StreamSession {
     }
 
     private var pendingResize: (w: Int, h: Int, mm: (w: Int, h: Int))?
-    private var resizing = false
+    private var reconfiguring = false
 
-    /// The tablet's video area changed (rotation, split screen, free-form resize): reshape the
-    /// virtual display in place and restart capture/encode at the new size.
+    private var streamReady = false
+    private var pendingScale: StreamScale?
+    private var pendingCodec: CodecPreference?
+
     @MainActor
-    private func resize(width: Int, height: Int, mm: (w: Int, h: Int)) async {
-        guard width >= 200, height >= 200 else { return }
-        if resizing { pendingResize = (width, height, mm); return }
-        let panel = (w: width & ~1, h: height & ~1)
-        guard !ended, let display, panel != peer.panel else { return }
-        resizing = true
-        defer {
-            resizing = false
-            if let next = pendingResize {
-                pendingResize = nil
-                Task { @MainActor in await self.resize(width: next.w, height: next.h, mm: next.mm) }
+    func updateCodec(_ preference: CodecPreference) {
+        pendingCodec = preference
+        applyPendingStreamChanges()
+    }
+
+    @MainActor
+    func updateStreamScale(_ scale: StreamScale) {
+        pendingScale = scale
+        applyPendingStreamChanges()
+    }
+
+    @MainActor
+    private func applyPendingStreamChanges() {
+        guard streamReady, !reconfiguring, !ended, pendingResize != nil || pendingScale != nil || pendingCodec != nil else { return }
+        Task { @MainActor in
+            guard !reconfiguring, !ended, let display else { return }
+            let p = peer
+            let panel = pendingResize.map { (w: $0.w & ~1, h: $0.h & ~1) } ?? p.panel
+            let mm = pendingResize?.mm ?? p.sizeMm
+            let scale = pendingScale ?? config.streamScale
+            let preference = pendingCodec ?? config.codecPreference
+            pendingCodec = nil
+            pendingResize = nil
+            pendingScale = nil
+            let codecChanged = preference.resolve(for: p) != config.codecPreference.resolve(for: p)
+            let sizeChanged = panel != p.panel || scale != config.streamScale
+            peerLock.withLock {
+                _peer.panel = panel
+                _peer.sizeMm = mm
+                config.streamScale = scale
+                config.codecPreference = preference
             }
-        }
-        Log.info("tablet video area changed to \(panel.w)×\(panel.h)")
-        peerLock.withLock { _peer.panel = panel; _peer.sizeMm = mm }
-        capture.stop()
-        do {
-            try installEncoder(for: panel)
-            display.reshape(panel: panel, mode: config.mode, refresh: displayRate)
-            sendConfig()
-            try await capture.start(displayID: display.displayID, width: panel.w, height: panel.h, fps: config.refresh)
-        } catch {
-            stop(reason: "resize failed: \(error.localizedDescription)")
+            guard sizeChanged || codecChanged else { return }
+            reconfiguring = true
+            defer {
+                reconfiguring = false
+                applyPendingStreamChanges()
+            }
+            let size = scale.size(for: panel)
+            capture.stop()
+            do {
+                try installEncoder(for: size)
+                if panel != p.panel {
+                    Log.info("tablet video area changed to \(panel.w)×\(panel.h)")
+                    display.reshape(panel: panel, mode: config.mode, refresh: displayRate)
+                }
+                sendConfig()
+                try await capture.start(displayID: display.displayID, width: size.w, height: size.h, fps: config.refresh)
+            } catch {
+                stop(reason: "stream change failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -238,10 +260,15 @@ final class StreamSession {
     @MainActor
     func update(mode: DisplayMode, refresh: Int) {
         guard mode != config.mode || refresh != config.refresh else { return }
+        let rateChanged = refresh != config.refresh
         config.mode = mode
         config.refresh = refresh
         Log.info("display mode → \(mode.rawValue), \(refresh) Hz")
         display?.apply(mode: mode, refresh: displayRate)
+        if rateChanged && display != nil {
+            sendConfig()
+            requestKeyframe()
+        }
     }
 
     func updateBitrate(_ bps: Int) {
@@ -270,8 +297,10 @@ final class StreamSession {
 
     private func sendConfig() {
         var w = Writer()
-        let p = peer
-        w.u32(UInt32(config.codec.rawValue)); w.u32(UInt32(p.panel.w)); w.u32(UInt32(p.panel.h))
+        let (size, codec) = peerLock.withLock {
+            (config.streamScale.size(for: _peer.panel), config.codecPreference.resolve(for: _peer))
+        }
+        w.u32(UInt32(codec.rawValue)); w.u32(UInt32(size.w)); w.u32(UInt32(size.h))
         w.u32(UInt32(config.refresh)); w.u32(Capture.fullRange ? 1 : 0); w.u32(UInt32(truncatingIfNeeded: ObjectIdentifier(self).hashValue))
         transport.send(control(MsgType.config, w.data))
     }
@@ -307,6 +336,9 @@ final class StreamSession {
         case MsgType.pong:
             var r = Reader(m.payload)
             clock.add(t1: r.i64(), t2: r.i64(), t3: r.i64(), t4: m.recvNs)
+        case MsgType.decoderStatus:
+            let status = String(decoding: m.payload.prefix(512), as: UTF8.self)
+            Log.info("tablet decoder: \(status.components(separatedBy: .newlines).joined(separator: " "))")
         case MsgType.keyframeRequest:
             var r = Reader(m.payload)
             Log.info("keyframe requested by tablet (reason \(r.u32()))")
@@ -329,7 +361,6 @@ final class StreamSession {
                 let scale = min(1, 4096 / Double(max(w, h)))
                 let pw = Int(Double(w) * scale) & ~1, ph = Int(Double(h) * scale) & ~1
                 peerLock.withLock { _peer = Peer(name: name.isEmpty ? "Tablet" : name, panel: (pw, ph), sizeMm: mm, refresh: Double(hz), codecMask: UInt8(truncatingIfNeeded: codecs), appVersion: appVersion) }
-                config.codec = StreamSession.pickCodec(codecs, refresh: Double(hz))
             }
             onPeer?(name)
             // Answer a HELLO that isn't itself a reply (e.g. the tablet app restarted mid-session),
@@ -350,7 +381,11 @@ final class StreamSession {
         case MsgType.displaySize:
             var r = Reader(m.payload)
             let w = Int(r.u32()), h = Int(r.u32()), mm = (w: Int(r.u32()), h: Int(r.u32()))
-            DispatchQueue.main.async { Task { @MainActor in await self.resize(width: w, height: h, mm: mm) } }
+            guard w >= 200, h >= 200 else { return }
+            DispatchQueue.main.async {
+                self.pendingResize = (w, h, mm)
+                self.applyPendingStreamChanges()
+            }
         case MsgType.bye:
             DispatchQueue.main.async { self.stop(reason: "tablet said goodbye", sendBye: false) }
         default:

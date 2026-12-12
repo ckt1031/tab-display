@@ -88,6 +88,6 @@ Development hooks in the Mac app:
 
 Experiment switches:
 - Mac env (`open --env K=V …`): `TD_LLRC`, `TD_INFLIGHT`, `TD_THROUGHPUT_MB`, `TD_YSTATS`, `TD_VERIFY`,
-  `TD_VIDEORANGE`, `TD_REFINE_QP1/2`, `TD_REALTIME`, `TD_EXPECTED_FPS`, `TD_CODEC=hevc|h264`
+  `TD_VIDEORANGE`, `TD_REFINE_QP1/2`, `TD_REALTIME`, `TD_EXPECTED_FPS`, `TD_CODEC=hevc|h264` (when Codec is set to Auto)
   (`TD_LLRC=0` turns off H.264 low-latency rate control).
 - Tablet: `adb shell setprop debug.tabdisplay.<rate|ll|eop|nonubwc|range|transfer|nocolor> <int>`.

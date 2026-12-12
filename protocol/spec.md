@@ -36,6 +36,7 @@ Writers therefore append a header-only `NOP` message whenever a write's total le
 | FRAME_STATS | 9 | tab→Mac | `seq u32, recv_ns u64, decoded_ns u64, rendered_ns u64` (tablet clock; rendered may be 0 if dropped) |
 | BYE | 10 | both | `reason u32` |
 | DISPLAY_SIZE | 11 | tab→Mac | `width u32, height u32, width_mm u32, height_mm u32`: the tablet's video area changed (rotation, split screen, free-form resize). The Mac reshapes the virtual display, restarts capture/encode at the new size and sends a new CONFIG. |
+| DECODER_STATUS | 12 | tab→Mac | Optional UTF-8 report of decoder capabilities and initialization results for the current stream. Older hosts ignore it. |
 
 Coordinates (`x`, `y`) are normalized 0–1 over the video area. Tilt X/Y are in −1…1 (macOS convention:
 +X right, +Y toward the bottom of the screen). Rotation is degrees.

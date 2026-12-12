@@ -36,38 +36,48 @@ size_t paramSetPrefix(const uint8_t* p, size_t n, bool hevc) {
 
 }  // namespace
 
-bool Decoder::configure(ANativeWindow* window, const std::string& codecName, bool hevc, int width, int height, bool fullRange, Callbacks cb) {
+bool Decoder::configure(ANativeWindow* window, const std::string& codecName, bool hevc, int width, int height,
+                   int fps, bool fullRange, Callbacks cb, std::string& diagnostic) {
     release();
     hevc_ = hevc;
     cb_ = std::move(cb);
     const char* mime = hevc ? "video/hevc" : "video/avc";
-    codec_ = (hevc && !codecName.empty()) ? AMediaCodec_createCodecByName(codecName.c_str()) : nullptr;
-    if (!codec_) codec_ = AMediaCodec_createDecoderByType(mime);
-    if (!codec_) { LOGE("no decoder for %s", mime); return false; }
-    char* name = nullptr;
-    if (AMediaCodec_getName(codec_, &name) == AMEDIA_OK) { LOGI("decoder: %s %dx%d", name, width, height); AMediaCodec_releaseName(codec_, name); }
+    diagnostic.clear();
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        // A failed configure or start can leave the codec unusable. Retry from scratch.
+        // Keep both attempts on the same hardware implementation, including AVC.
+        codec_ = AMediaCodec_createCodecByName(codecName.c_str());
+        diagnostic += attempt == 0 ? "tuned " : ", basic ";
+        if (!codec_) {
+            diagnostic += "create failed";
+            return false;
+        }
+        char* name = nullptr;
+        if (AMediaCodec_getName(codec_, &name) == AMEDIA_OK) {
+            LOGI("decoder: %s %dx%d", name, width, height);
+            AMediaCodec_releaseName(codec_, name);
+        }
 
-    for (int attempt = 0; attempt < 2; attempt++) {
         AMediaFormat* f = AMediaFormat_new();
         AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, mime);
         AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, width);
         AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, height);
-        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_LOW_LATENCY, 1);
-        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_PRIORITY, 0);
-        // Qualcomm scales video-core clocks from the declared rate; tell it we decode at 120+ fps.
-        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_FRAME_RATE, 120);
-        if (prop("nocolor") != 1) {
-            int range = prop("range");
-            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_RANGE, range >= 0 ? range : (fullRange ? 1 : 2));  // 1 full, 2 limited
-            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_STANDARD, 1);  // BT.709
-            int transfer = prop("transfer");
-            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_TRANSFER, transfer >= 0 ? transfer : 3);  // 3 SDR video
-        }
+        // The basic retry supplies only MIME and dimensions.
         if (attempt == 0) {
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_LOW_LATENCY, 1);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_PRIORITY, 0);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
+            if (prop("nocolor") != 1) {
+                int range = prop("range");
+                AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_RANGE, range >= 0 ? range : (fullRange ? 1 : 2));  // 1 full, 2 limited
+                AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_STANDARD, 1);  // BT.709
+                int transfer = prop("transfer");
+                AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_TRANSFER, transfer >= 0 ? transfer : 3);  // 3 SDR video
+            }
             // Best effort: Qualcomm vendor extensions (same keys Moonlight uses on Snapdragon).
             AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_OPERATING_RATE, 32767);  // Short.MAX_VALUE: max clocks (as Moonlight does)
             AMediaFormat_setInt32(f, "vendor.qti-ext-dec-low-latency.enable", 1);
-            AMediaFormat_setInt32(f, "vendor.qti-ext-dec-frame-rate.value", 120);
+            AMediaFormat_setInt32(f, "vendor.qti-ext-dec-frame-rate.value", fps);
             if (int v = prop("eop"); v >= 0) AMediaFormat_setInt32(f, "vendor.qti-ext-dec-end-of-picture.value", v);
             if (int v = prop("rate"); v >= 0) AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_OPERATING_RATE, v);
             if (int v = prop("ll"); v >= 0) AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_LOW_LATENCY, v);
@@ -79,17 +89,21 @@ bool Decoder::configure(ANativeWindow* window, const std::string& codecName, boo
         }
         media_status_t st = AMediaCodec_configure(codec_, f, window, nullptr, 0);
         AMediaFormat_delete(f);
+        const char* stage = "configure";
         if (st == AMEDIA_OK) {
-            LOGI("decoder configured (%s)", attempt == 0 ? "with vendor keys" : "without vendor keys");
+            stage = "start";
+            st = AMediaCodec_start(codec_);
+        }
+        if (st == AMEDIA_OK) {
+            diagnostic += "started";
             break;
         }
-        LOGW("decoder configure failed (%d), attempt %d", st, attempt);
-        if (attempt == 1) { AMediaCodec_delete(codec_); codec_ = nullptr; return false; }
+        diagnostic += std::string(stage) + " failed (" + std::to_string(st) + ")";
+        LOGW("decoder %s failed (%d), attempt %d", stage, st, attempt + 1);
         AMediaCodec_delete(codec_);
-        codec_ = AMediaCodec_createDecoderByType(mime);
-        if (!codec_) return false;
+        codec_ = nullptr;
     }
-    if (AMediaCodec_start(codec_) != AMEDIA_OK) { LOGE("decoder start failed"); AMediaCodec_delete(codec_); codec_ = nullptr; return false; }
+    if (!codec_) return false;
 
     AMediaFormat* in = AMediaCodec_getInputFormat(codec_);
     if (in) { LOGI("decoder input format: %s", AMediaFormat_toString(in)); AMediaFormat_delete(in); }

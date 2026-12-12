@@ -19,7 +19,8 @@ public:
     };
 
     ~Decoder() { release(); }
-    bool configure(ANativeWindow* window, const std::string& codecName, bool hevc, int width, int height, bool fullRange, Callbacks cb);
+    bool configure(ANativeWindow* window, const std::string& codecName, bool hevc, int width, int height,
+                   int fps, bool fullRange, Callbacks cb, std::string& diagnostic);
     void release();
     bool configured() const { return codec_ != nullptr; }
     // Returns false if the access unit could not be queued (caller requests a keyframe).

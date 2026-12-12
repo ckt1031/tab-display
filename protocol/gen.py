@@ -15,7 +15,7 @@ GROUPS = {
     "MsgType": [
         ("NOP", 0), ("HELLO", 1), ("CONFIG", 2), ("VIDEO", 3), ("KEYFRAME_REQUEST", 4),
         ("PEN", 5), ("TOUCH", 6), ("PING", 7), ("PONG", 8), ("FRAME_STATS", 9), ("BYE", 10),
-        ("DISPLAY_SIZE", 11),
+        ("DISPLAY_SIZE", 11), ("DECODER_STATUS", 12),
     ],
     "VideoFlag": [("KEYFRAME", 1), ("REFINEMENT", 2)],
     "Codec": [("HEVC", 0), ("H264", 1)],

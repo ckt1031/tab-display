@@ -137,7 +137,34 @@ void Session::configureDecoder() {
     cb.onError = [this] {
         if (decoderErrors_++ % 50 == 0) LOGE("decoder error (%d)", decoderErrors_.load());
     };
-    bool ok = decoder_.configure(window_, dev_.decoderName, cfgCodec_ == Codec::HEVC, cfgW, cfgH, cfgFullRange_, cb);
+    const bool hevc = cfgCodec_ == Codec::HEVC;
+    char mode[80];
+    snprintf(mode, sizeof mode, "%s %ux%u@%u ", hevc ? "HEVC" : "H.264", cfgW, cfgH, cfgFps_);
+    auto report = [&](const std::string& detail) {
+        std::string message = mode + detail;
+        LOGI("%s", message.c_str());
+        send(MsgType::DECODER_STATUS, 0, reinterpret_cast<const uint8_t*>(message.data()), message.size());
+    };
+
+    releaseDecoder();
+    const auto candidates = dev_.decoderCandidates(hevc, cfgW, cfgH, cfgFps_);
+    for (const auto& candidate : candidates)
+        report(candidate.name + " " + candidate.report);
+
+    std::string result = "no hardware decoder found";
+    bool ok = false;
+    for (const auto& candidate : candidates) {
+        std::string diagnostic;
+        ok = decoder_.configure(window_, candidate.name, hevc, cfgW, cfgH, cfgFps_, cfgFullRange_, cb, diagnostic);
+        result = candidate.name + " " + diagnostic;
+        report(result);
+        if (ok) break;
+    }
+    if (candidates.empty()) report(result);
+    if (!ok) {
+        std::lock_guard<std::mutex> pl(pm_);
+        decoderFailure_ = mode + result;
+    }
     waitKeyframe_ = true;
     lastKfRequest_ = 0;
     if (ok) requestKeyframe(KeyframeReason::STARTUP);
@@ -146,6 +173,8 @@ void Session::configureDecoder() {
 // Called with dm_ held.
 void Session::releaseDecoder() {
     decoder_.release();
+    std::lock_guard<std::mutex> pl(pm_);
+    decoderFailure_.clear();
 }
 
 void Session::frameShown(uint32_t seq, int64_t shownNs) {
@@ -190,7 +219,11 @@ void Session::onVideo(uint8_t flags, uint32_t seq, int64_t ts, const uint8_t* p,
     }
     bool gap = lastVideoSeq_ >= 0 && int64_t(seq) != lastVideoSeq_ + 1;
     lastVideoSeq_ = seq;
-    if (!decoder_.configured()) return;
+    if (!decoder_.configured()) {
+        // A missing surface is transient. Count frames lost to a reported setup failure.
+        if (haveConfig_ && window_) dropped_++;
+        return;
+    }
     if (gap && !key) {
         LOGW("video seq gap before %u", seq);
         waitKeyframe_ = true;
@@ -241,8 +274,11 @@ void Session::handle(uint8_t type, uint8_t flags, uint32_t seq, int64_t ts, cons
         if (n < 24) break;
         std::lock_guard<std::mutex> l(dm_);
         uint32_t codec = rd<uint32_t>(p), w = rd<uint32_t>(p + 4), h = rd<uint32_t>(p + 8);
+        const uint32_t requested = rd<uint32_t>(p + 12);
+        const uint32_t panelFps = dev_.refresh >= 1 && dev_.refresh <= 1000 ? uint32_t(dev_.refresh + 0.5f) : 60;
+        const uint32_t fps = requested ? std::min(requested, panelFps) : panelFps;
         bool fullRange = rd<uint32_t>(p + 16) != 0;
-        if (haveConfig_ && decoder_.configured() && codec == cfgCodec_ && w == cfgW && h == cfgH && fullRange == cfgFullRange_) {
+        if (haveConfig_ && decoder_.configured() && codec == cfgCodec_ && w == cfgW && h == cfgH && fps == cfgFps_ && fullRange == cfgFullRange_) {
             // Same stream parameters (e.g. HELLO/CONFIG crossing): keep the decoder, wait for the keyframe.
             waitKeyframe_ = true;
             lastVideoSeq_ = -1;
@@ -252,7 +288,13 @@ void Session::handle(uint8_t type, uint8_t flags, uint32_t seq, int64_t ts, cons
         cfgFullRange_ = fullRange;
         cfgW = w;
         cfgH = h;
-        LOGI("CONFIG codec=%u %ux%u fps=%u fullRange=%u", cfgCodec_, cfgW, cfgH, rd<uint32_t>(p + 12), rd<uint32_t>(p + 16));
+        cfgFps_ = fps;
+        {
+            std::lock_guard<std::mutex> pl(pm_);
+            hudMode_ = std::to_string(w) + "x" + std::to_string(h) + (codec == Codec::HEVC ? " HEVC" : " H.264");
+            decoderFailure_.clear();
+        }
+        LOGI("CONFIG codec=%u %ux%u fps=%u fullRange=%u", cfgCodec_, cfgW, cfgH, cfgFps_, rd<uint32_t>(p + 16));
         // A CONFIG also proves a Mac is streaming to us (covers a missed HELLO).
         if (!peerUp_.exchange(true) && onState_) {
             std::string name;
@@ -415,14 +457,22 @@ std::string Session::hud() {
         hudMbps_ = (b - hudLastBytes_) * 8 / dt / 1e6;
     }
     if (!hudLastNs_ || t - hudLastNs_ > 200'000'000) { hudLastNs_ = t; hudLastRendered_ = r; hudLastBytes_ = b; }
-    std::string peer;
-    { std::lock_guard<std::mutex> pl(pm_); peer = peer_; }
+    std::string peer, mode;
+    {
+        std::lock_guard<std::mutex> pl(pm_);
+        if (!decoderFailure_.empty()) {
+            return "Decoder failed: " + decoderFailure_ +
+                   "\nTry a lower stream resolution on the Mac. Dropped " + std::to_string(dropped_.load());
+        }
+        peer = peer_;
+        mode = hudMode_;
+    }
     char s[1024];
     auto row = [](char* o, size_t n, const char* name, const Window& w) {
         return snprintf(o, n, "%-9s %6.2f %6.2f\n", name, w.pct(0.5), w.pct(0.95));
     };
-    int k = snprintf(s, sizeof s, "%s  %ux%u %s  %s\n%.1f fps  %.1f Mbps  dropped %llu\n\nstage       p50    p95\n",
-                     peer.empty() ? "(no host)" : peer.c_str(), cfgW, cfgH, cfgCodec_ == Codec::HEVC ? "HEVC" : "H.264",
+    int k = snprintf(s, sizeof s, "%s  %s  %s\n%.1f fps  %.1f Mbps  dropped %llu\n\nstage       p50    p95\n",
+                     peer.empty() ? "(no host)" : peer.c_str(), mode.c_str(),
                      usb_ ? "USB" : "TCP", hudFps_, hudMbps_, (unsigned long long)dropped_.load());
     k += row(s + k, sizeof s - k, "capture", wCapture_);
     k += row(s + k, sizeof s - k, "encode", wEncode_);

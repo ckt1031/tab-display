@@ -4,7 +4,36 @@ import CoreMedia
 
 enum CodecChoice: UInt8 {
     case hevc = 0, h264 = 1
+    var label: String { self == .hevc ? "HEVC" : "H.264" }
     var cm: CMVideoCodecType { self == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264 }
+}
+
+enum CodecPreference: String, CaseIterable {
+    case auto = "Auto", hevc = "HEVC", h264 = "H.264"
+
+    func supported(by peer: Peer) -> Bool {
+        switch self {
+        case .auto: return true
+        case .hevc: return peer.codecMask & CodecMask.hevc != 0
+        case .h264: return peer.codecMask & CodecMask.h264 != 0
+        }
+    }
+
+    func resolve(for peer: Peer) -> CodecChoice {
+        if !Self.hevc.supported(by: peer) { return .h264 }
+        if !Self.h264.supported(by: peer) { return .hevc }
+        switch self {
+        case .hevc: return .hevc
+        case .h264: return .h264
+        case .auto:
+            // H.264 low-latency encoding performs better on 60 Hz tablets.
+            switch ProcessInfo.processInfo.environment["TD_CODEC"] {
+            case "hevc": return .hevc
+            case "h264": return .h264
+            default: return peer.refresh < 61 ? .h264 : .hevc
+            }
+        }
+    }
 }
 
 struct EncodedFrame {

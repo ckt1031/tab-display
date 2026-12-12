@@ -11,7 +11,11 @@ object NativeBridge {
     var stateListener: ((connected: Boolean, peer: String) -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
 
-    @JvmStatic external fun init(decoder: String, lowLatency: Boolean, panelW: Int, panelH: Int, refresh: Float, name: String, tcpPort: Int,
+    // Alternating codec name and capability report, ordered by suitability for this CONFIG.
+    @JvmStatic fun decoderCandidates(hevc: Boolean, width: Int, height: Int, fps: Int): Array<String> =
+        HardwareDecoders.candidates(hevc, width, height, fps)
+
+    @JvmStatic external fun init(lowLatency: Boolean, panelW: Int, panelH: Int, refresh: Float, name: String, tcpPort: Int,
                               codecMask: Int, widthMm: Int, heightMm: Int, appVersion: String)
     @JvmStatic external fun setSurface(surface: Surface?)
     @JvmStatic external fun startUsb(fd: Int)
