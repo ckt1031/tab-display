@@ -17,7 +17,10 @@ enum BitratePreset: String, CaseIterable, Identifiable {
 }
 
 enum TransportChoice: String, CaseIterable, Identifiable {
-    case usb = "USB (AOA)", adb = "adb forward (dev)"
+    case usb = "USB (AOA)"
+#if DEBUG
+    case adb = "adb forward (dev)"
+#endif
     var id: String { rawValue }
 }
 
@@ -27,11 +30,14 @@ final class AppModel: ObservableObject {
         case needsPermissions, waiting, connecting, connected(String), error(String)
     }
 
+    @Published var streamNotice: String?
     @Published var status: Status = .waiting
     @Published var screenRecordingGranted = false
     @Published var accessibilityGranted = false
+#if DEBUG
     @Published var snapshot = Stats.Snapshot()
     @Published var clockRTT: Double?
+#endif
     @Published var installTargets: [InstallTarget] = []
     var adbBusy = false
     /// ADB operations in progress: accessory auto-connect waits (switching the tablet into
@@ -40,31 +46,41 @@ final class AppModel: ObservableObject {
 
     @AppStorage("displayMode") var mode: DisplayMode = .sharpest { didSet { applyDisplaySettings() } }
     @AppStorage("streamScale") var streamScale: StreamScale = .native {
-        didSet { session?.updateStreamScale(streamScale) }
+        didSet { streamNotice = nil; session?.updateStreamScale(streamScale) }
     }
     @AppStorage("codecPreference") var codecPreference: CodecPreference = .auto {
-        didSet { session?.updateCodec(codecPreference) }
+        didSet { streamNotice = nil; session?.updateCodec(codecPreference) }
     }
-    @AppStorage("refresh") var refresh: Int = 120 { didSet { applyDisplaySettings() } }
+    @AppStorage("refresh") var refresh: Int = 60 { didSet { applyDisplaySettings() } }
     @AppStorage("bitrate") var bitrate: BitratePreset = .balanced { didSet { session?.updateBitrate(bitrate.bps) } }
+#if DEBUG
     @AppStorage("transport") var transportChoice: TransportChoice = .usb
+#else
+    let transportChoice: TransportChoice = .usb
+#endif
     @AppStorage("autoConnect") var autoConnect = true
-    @AppStorage("idleRefinement") var idleRefinement = true
+    @AppStorage("idleRefinement") var idleRefinement = true { didSet { session?.updateIdleRefinement(idleRefinement) } }
 
     private(set) var session: StreamSession?
     private var monitor: USBMonitor?
+#if DEBUG
     private var statsTimer: Timer?
+#endif
     private var permissionTimer: Timer?
     private var retryTimer: Timer?
     private var userDisconnected = false
+#if DEBUG
     private var lastStatsLog = Date.distantPast
     private var lastCaptured = 0, lastSuperseded = 0
 
+#endif
     init() {
+#if DEBUG
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--transport"), i + 1 < args.count {
             transportChoice = args[i + 1] == "tcp" ? .adb : .usb
         }
+#endif
         refreshPermissions()
         if !permissionsOK {
             // First run: trigger the system prompts; the menu offers deep links if they were dismissed.
@@ -75,9 +91,11 @@ final class AppModel: ObservableObject {
         }
         monitor = USBMonitor()
         monitor?.onChange = { [weak self] in self?.usbChanged() }
+#if DEBUG
         statsTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+#endif
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshPermissions() }
         }
@@ -90,6 +108,7 @@ final class AppModel: ObservableObject {
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyDisplaySettings() }
         }
+#if DEBUG
         // Scripts/tests: `defaults write com.alexgwyn.tabdisplay.mac displayMode …` then post this
         // to make a running app pick the change up (external writes don't notify the app).
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.alexgwyn.tabdisplay.reloadSettings"), object: nil, queue: .main) { [weak self] _ in
@@ -107,6 +126,7 @@ final class AppModel: ObservableObject {
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.alexgwyn.tabdisplay.connect"), object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if let d = self?.devices.first { self?.connect(d) } }
         }
+#endif
         // Quit from anywhere (Dock, ⌘Q, logout): say goodbye so the tablet shows it right away.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.session?.stop(reason: "app quitting") }
@@ -123,6 +143,7 @@ final class AppModel: ObservableObject {
                 MainActor.assumeIsolated { self?.wokeUp(n.name.rawValue) }
             }
         }
+#if DEBUG
         // Development: `--adb list|install|authorize` exercises the menu's tablet-app actions.
         if let i = args.firstIndex(of: "--adb"), i + 1 < args.count { runADBDebug(args[i + 1]) }
         // Development: `--snapshot <dir>` renders the menu and menu bar icon to PNGs.
@@ -130,8 +151,10 @@ final class AppModel: ObservableObject {
             let dir = URL(fileURLWithPath: args[i + 1])
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.writeSnapshots(to: dir) }
         }
+#endif
     }
 
+#if DEBUG
     static func openMenuForScreenshot() {
         func buttons(_ v: NSView) -> [NSButton] { (v as? NSButton).map { [$0] } ?? [] + v.subviews.flatMap(buttons) }
         let statusButton = NSApp.windows
@@ -179,6 +202,7 @@ final class AppModel: ObservableObject {
         Log.info("snapshots written to \(dir.path)")
     }
 
+#endif
     var permissionsOK: Bool { screenRecordingGranted && accessibilityGranted }
 
     func refreshPermissions() {
@@ -242,11 +266,13 @@ final class AppModel: ObservableObject {
 
     private func usbChanged() {
         guard session == nil, permissionsOK, status != .connecting, !scanning, !asleep, adbOperations == 0, Date() >= nextAttempt else { return }
+#if DEBUG
         if transportChoice == .adb {
             if case .error = status { return }  // dev transport: connect manually after a failure
             if autoConnect && !userDisconnected { connect(nil) }
             return
         }
+#endif
         scanning = true
         Task.detached(priority: .utility) {
             let found = AOATransport.candidates()  // probes new devices once (blocking USB control requests)
@@ -283,9 +309,11 @@ final class AppModel: ObservableObject {
                 case .usb:
                     guard let device else { throw NSError(domain: "USB", code: 1, userInfo: [NSLocalizedDescriptionKey: "no Android device found"]) }
                     t = try AOATransport.connect(serial: device.serial)
+#if DEBUG
                 case .adb:
                     guard let tcp = TCPTransport.connect() else { throw NSError(domain: "TCP", code: 1, userInfo: [NSLocalizedDescriptionKey: "could not reach the tablet via adb forward"]) }
                     t = tcp
+#endif
                 }
                 await self.startSession(t, serial: device?.serial)
             } catch {
@@ -302,8 +330,20 @@ final class AppModel: ObservableObject {
         let cfg = SessionConfig(mode: mode, streamScale: streamScale, refresh: refresh, bitrate: bitrate.bps, codecPreference: codecPreference,
                                 frameCapBytes: t is AOATransport ? 160_000 : 250_000, idleRefinement: idleRefinement)
         let s = StreamSession(transport: t, config: cfg)
-        s.onPeer = { name in
+        streamNotice = nil
+        s.onPanelChange = { [weak self] in self?.objectWillChange.send() }
+        s.onScaleRejected = { [weak self, weak s] rejected, next in
+            guard let self, let s, self.session === s, self.streamScale == rejected else { return }
+            if let next {
+                self.streamScale = next
+                self.streamNotice = "Tablet declined \(rejected.rawValue). Switched to \(next.rawValue)."
+            } else {
+                self.streamNotice = "Tablet couldn’t start the decoder. Try the other codec."
+            }
+        }
+        s.onPeer = { [weak self, weak s] name in
             DispatchQueue.main.async {
+                guard let self, let s, self.session === s else { return }
                 self.status = .connected("\(name) via \(t.name.uppercased())")
                 self.failures = 0
                 self.nextAttempt = .distantPast
@@ -314,8 +354,8 @@ final class AppModel: ObservableObject {
                 }
             }
         }
-        s.onEnded = { [weak self] reason in
-            guard let self else { return }
+        s.onEnded = { [weak self, weak s] reason in
+            guard let self, let s, self.session === s else { return }
             self.session = nil
             self.status = self.userDisconnected ? .waiting : .error("Disconnected: \(reason)")
             // Replug or a transient USB error: try again shortly.
@@ -329,6 +369,7 @@ final class AppModel: ObservableObject {
         do {
             try await s.start()
         } catch {
+            guard session === s else { return }
             Log.info("session start failed: \(error.localizedDescription)")
             noteFailure()
             s.stop(reason: error.localizedDescription)
@@ -365,6 +406,7 @@ final class AppModel: ObservableObject {
         session?.update(mode: mode, refresh: refresh)
     }
 
+#if DEBUG
     private func tick() {
         guard let s = session else { return }
         snapshot = s.stats.snapshot(pen: s.injector.penLatency)
@@ -380,6 +422,7 @@ final class AppModel: ObservableObject {
         }
     }
 
+#endif
     /// "Sharpest (1280 × 800)" once a tablet is connected, otherwise just the name.
     func modeLabel(_ m: DisplayMode) -> String {
         guard let p = session?.peer, session != nil, case .connected = status else { return m.rawValue }
@@ -398,6 +441,7 @@ final class AppModel: ObservableObject {
         return NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor])
     }()
 
+#if DEBUG
     func exportCSV() {
         guard let s = session else { return }
         let panel = NSSavePanel()
@@ -407,4 +451,6 @@ final class AppModel: ObservableObject {
             try? s.stats.csv().write(to: url, atomically: true, encoding: .utf8)
         }
     }
+#endif
+
 }

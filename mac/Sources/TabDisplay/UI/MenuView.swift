@@ -2,7 +2,9 @@ import SwiftUI
 
 struct MenuView: View {
     @ObservedObject var model: AppModel
+#if DEBUG
     @Environment(\.openWindow) private var openWindow
+#endif
     @State private var showAdvanced = false
 
     var body: some View {
@@ -21,6 +23,7 @@ struct MenuView: View {
                     .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
 
+#if DEBUG
             if isConnected {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Latency  \(ms(model.snapshot.totalP50))  ·  p95 \(ms(model.snapshot.totalP95))")
@@ -28,7 +31,12 @@ struct MenuView: View {
                     Text("\(Int(model.snapshot.fps)) fps  ·  \(String(format: "%.0f", model.snapshot.mbps)) Mbps  ·  pen \(ms(model.snapshot.penP50))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-            } else if model.permissionsOK && model.session == nil {
+            }
+#endif
+            if let notice = model.streamNotice, isConnected {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
+            }
+            if model.permissionsOK && model.session == nil {
                 devicesSection
             }
 
@@ -81,6 +89,7 @@ struct MenuView: View {
                         Text("60 Hz").tag(60)
                     }
                     Toggle("Sharpen text when idle", isOn: $model.idleRefinement)
+#if DEBUG
                     Picker("Link", selection: $model.transportChoice) {
                         ForEach(TransportChoice.allCases) { Text($0.rawValue).tag($0) }
                     }
@@ -88,6 +97,7 @@ struct MenuView: View {
                         openWindow(id: "latency")
                         NSApp.activate(ignoringOtherApps: true)
                     }
+#endif
                 }
                 .padding(.top, 6)
             }
@@ -96,9 +106,12 @@ struct MenuView: View {
             HStack {
                 if model.session != nil {
                     Button("Disconnect") { model.disconnect() }
-                } else if model.transportChoice == .adb {
+                }
+#if DEBUG
+                if model.session == nil && model.transportChoice == .adb {
                     Button("Connect") { model.connect(nil) }.disabled(!model.permissionsOK || model.status == .connecting)
                 }
+#endif
                 Spacer()
                 Button("About") {
                     NSApp.activate(ignoringOtherApps: true)

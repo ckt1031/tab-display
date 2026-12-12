@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Per-frame stage timing on the Mac clock, from VIDEO send + FRAME_STATS from the tablet.
@@ -115,3 +116,4 @@ final class Stats {
         return out
     }
 }
+#endif

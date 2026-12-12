@@ -7,9 +7,11 @@ import AppKit
 final class InputInjector {
     /// Global bounds (points) of the virtual display; read on every event so mode changes apply.
     var displayBounds: () -> CGRect = { .zero }
+#if DEBUG
     /// Tablet clock → Mac clock for latency stats. Returns nil until the clock is synced.
     var toLocalNs: (Int64) -> Int64? = { _ in nil }
     let penLatency = SampleWindow(size: 1000)
+#endif
 
     private let src = CGEventSource(stateID: .hidSystemState)
     private let deviceID: Int64 = 0x5344
@@ -33,7 +35,9 @@ final class InputInjector {
             let s = PenSample(t: r.i64(), x: r.f32(), y: r.f32(), pressure: r.f32(), tiltX: r.f32(), tiltY: r.f32(), rotation: r.f32(),
                               buttons: r.u8(), phase: r.u8(), tool: r.u8())
             pen(s)
+#if DEBUG
             if let local = toLocalNs(s.t) { penLatency.add(Double(nowNs() - local) / 1e6) }
+#endif
         }
     }
 

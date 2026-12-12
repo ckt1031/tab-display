@@ -38,9 +38,15 @@ void notifyState(uint64_t id, bool connected, const std::string& peer) {
     if (attached) g_vm->DetachCurrentThread();
 }
 
-// Must hold g_m.
-void reapLocked() {
-    std::erase_if(g_retired, [](auto& s) { return s->finished(); });
+// Destroy retired sessions after unlocking. Their reader may still be in notifyState.
+void reapSessions() {
+    std::vector<std::shared_ptr<Session>> finished;
+    std::lock_guard<std::mutex> l(g_m);
+    std::erase_if(g_retired, [&](const auto& session) {
+        if (!session->finished()) return false;
+        finished.push_back(session);
+        return true;
+    });
 }
 
 void startSession(int fd, bool usb) {
@@ -57,12 +63,13 @@ void startSession(int fd, bool usb) {
         old->stop();
         std::lock_guard<std::mutex> l(g_m);
         g_retired.push_back(old);
-        reapLocked();
     }
+    reapSessions();
     s->setWindow(g_window);
     s->start();
 }
 
+#ifndef NDEBUG
 void tcpServer(int port) {
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
@@ -88,6 +95,8 @@ void tcpServer(int port) {
     }
     close(ls);
 }
+
+#endif
 
 std::string jstr(JNIEnv* env, jstring s) {
     if (!s) return {};
@@ -143,7 +152,6 @@ JNIEXPORT jint JNI_OnLoad(JavaVM* vm, void*) {
 JNIEXPORT void JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_init(JNIEnv* env, jclass, jboolean lowLatency,
                                                              jint w, jint h, jfloat refresh, jstring name, jint tcpPort,
                                                              jint codecMask, jint widthMm, jint heightMm, jstring appVersion) {
-    static bool started = false;
     g_dev.decoderCandidates = decoderCandidates;
     g_dev.lowLatencyDecoder = lowLatency;
     g_dev.panelW = w;
@@ -154,10 +162,13 @@ JNIEXPORT void JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_init(JNIEnv* en
     g_dev.appVersion = jstr(env, appVersion);
     g_dev.widthMm = uint32_t(widthMm);
     g_dev.heightMm = uint32_t(heightMm);
+#ifndef NDEBUG
+    static bool started = false;
     if (!started && tcpPort > 0) {
         started = true;
         std::thread(tcpServer, int(tcpPort)).detach();
     }
+#endif
 }
 
 JNIEXPORT void JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_setSurface(JNIEnv* env, jclass, jobject surface) {
@@ -188,6 +199,7 @@ JNIEXPORT void JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_stopUsb(JNIEnv*
 }
 
 JNIEXPORT jboolean JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_hasUsbSession(JNIEnv*, jclass) {
+    reapSessions();
     std::lock_guard<std::mutex> l(g_m);
     return g_session && g_session->usb() && !g_session->finished();
 }
@@ -231,14 +243,15 @@ JNIEXPORT jstring JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_macVersion(J
     return env->NewStringUTF(s ? s->peerVersion().c_str() : "");
 }
 
+#ifndef NDEBUG
 JNIEXPORT jstring JNICALL Java_com_alexgwyn_tabdisplay_NativeBridge_hudText(JNIEnv* env, jclass) {
     std::shared_ptr<Session> s;
     {
         std::lock_guard<std::mutex> l(g_m);
         s = g_session;
-        reapLocked();
     }
     return env->NewStringUTF(s ? s->hud().c_str() : "no session");
 }
 
+#endif
 }  // extern "C"

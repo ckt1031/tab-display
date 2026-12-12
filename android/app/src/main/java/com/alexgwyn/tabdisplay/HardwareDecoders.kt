@@ -46,6 +46,7 @@ internal object HardwareDecoders {
             size == null -> 2
             else -> 3
         }
+        if (!BuildConfig.DEBUG) return Candidate(info.name, priority, "")
         val rates = listOf(fps, 60, 30).distinct().joinToString(" ") {
             val answer = if (it == fps) rate else supported(it)
             "${it}fps=${answer ?: "unknown"}"

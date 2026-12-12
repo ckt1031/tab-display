@@ -75,7 +75,8 @@ class StatusView(context: Context, private val onAllowUsb: () -> Unit) : FrameLa
         val install = if (macUrl.isNotBlank()) "Install Tab Display on your Mac from $macUrl" else "Install Tab Display on your Mac"
         val clickConnect = "On the Mac, click the Tab Display icon in the menu bar, then Connect next to this tablet. After the first time it connects automatically."
         button.visibility = GONE
-        footer.text = "Needs a Mac with Apple silicon and macOS 14 or later. Three-finger tap shows connection stats once connected."
+        footer.text = "Needs a Mac with Apple silicon and macOS 14 or later." +
+            if (BuildConfig.DEBUG) " Three-finger tap shows connection stats once connected." else ""
         when (phase) {
             ConnectionPhase.NoCable -> {
                 title.text = "Connect to your Mac"

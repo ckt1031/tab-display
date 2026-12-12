@@ -12,18 +12,21 @@ docs/       results, development notes, README images
 
 ## Building
 
-Requirements: Xcode Command Line Tools (full Xcode not needed), Android SDK with platform 36, NDK 26.1
-and CMake 3.22.1, JDK 17 (Android Studio's works:
-`export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"`). Both apps take their
+Requirements: Xcode with the macOS SDK, Android SDK with platform 36, NDK 26.1
+and CMake 3.22.1, JDK 17 or 21 on PATH or in `JAVA_HOME`. Both apps take their
 version from `VERSION`.
 
 ```sh
 python3 protocol/gen.py                   # after changing protocol constants
-cd mac && ./build.sh --install            # builds the Android APK, bundles it, builds and installs the Mac app
+./mac/build.sh --install                  # builds the Android APK, bundles it, builds and installs the Mac app
                                           # --skip-apk reuses the last APK; --dmg also builds a DMG
-cd android && ./gradlew assembleDebug     # debug APK (includes the adb dev transport)
-cd android && ./gradlew bundleRelease     # → app/build/outputs/bundle/release/app-release.aab
+(cd android && ./gradlew assembleDebug)     # debug APK (includes the adb dev transport)
+(cd android && ./gradlew bundleRelease)     # → app/build/outputs/bundle/release/app-release.aab
 ```
+
+Run `./mac/build.sh --dmg` from the repo root to create the app, standalone APK and disk image
+in `mac/dist` without replacing an installed copy. Set `ANDROID_HOME` if the SDK is outside
+the default location. Run `(cd mac && swift test)` to check resolution fallback and session startup.
 
 `build.sh` signs with `SIGN_IDENTITY` if set (Developer ID, hardened runtime). Otherwise it uses a local
 self-signed identity in `mac/signing/dev.keychain-db` (not committed), which keeps Screen Recording and
@@ -76,10 +79,14 @@ Scripts assume a tablet connected with USB debugging on and a debug build instal
 | `tools/build/sketchdemo` | Demo scene (covers the display) with a pen-pressure sketch window, used for the README image |
 | `tools/build/makeicons DIR` | Re-renders the app icon artwork |
 
-Build a tool with `swiftc -O tools/<Name>.swift -o tools/build/<name>`. Logs: Mac
+Build a tool with `swiftc -O tools/<Name>.swift -o tools/build/<name>`. Debug logs are in
 `~/Library/Logs/TabDisplay.log` (stats line every 2 s); tablet `adb logcat -s TabDisplay TabDisplayHUD`.
 
-Development hooks in the Mac app:
+The HUD (three-finger tap), frame timing, Mac latency chart, CSV export, logs and development
+hooks require debug builds. Build the Mac debug executable with `(cd mac && swift build)`.
+Release builds use USB and a single video stream.
+
+Mac debug hooks include
 - `--snapshot DIR` renders the menu and menu bar icon to PNGs.
 - `--adb list|install|authorize` runs the menu's tablet-app actions and logs the results.
 - `--transport tcp` uses the `adb forward` dev link.

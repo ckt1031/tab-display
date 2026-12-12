@@ -1,5 +1,7 @@
+#if DEBUG
 import SwiftUI
 import Charts
+import Combine
 
 /// Debug window: live per-stage percentiles and a plot of recent frames.
 struct LatencyView: View {
@@ -53,3 +55,4 @@ struct LatencyView: View {
         .onReceive(timer) { _ in rows = model.session?.stats.recent(360).filter { !$0.transfer.isNaN && !$0.present.isNaN } ?? [] }
     }
 }
+#endif

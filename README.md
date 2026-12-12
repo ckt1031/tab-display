@@ -25,8 +25,8 @@
 </p>
 
 Tab Display is a Sidecar-style extended display for Android tablets. A menu bar app on the Mac creates
-a virtual display, streams it over a USB cable with hardware HEVC encoding, and the tablet decodes it in
-hardware and shows it pixel-for-pixel. Stylus and touch input go back over the same cable.
+a virtual display and streams it over USB using H.264 or HEVC. The tablet decodes the video in
+hardware and scales it to fill the available area. Stylus and touch input go back over the same cable.
 
 ## Features
 
@@ -36,7 +36,7 @@ hardware and shows it pixel-for-pixel. Stylus and touch input go back over the s
 - **Stylus with pressure and tilt.** Hover moves the pointer, and the side button right-clicks. It works in pressure-aware apps.
 - **Touch.** One- and two-finger scrolling with momentum, tap to click, two-finger tap to right-click.
 - **Any orientation.** Rotate the tablet and the Mac's display reshapes in place. Split-screen works too.
-- **Hardware all the way.** ScreenCaptureKit → VideoToolbox HEVC → USB → MediaCodec, with no CPU pixel copies.
+- **Hardware all the way.** ScreenCaptureKit → VideoToolbox H.264 or HEVC → USB → MediaCodec, with no CPU pixel copies.
   About 26 ms average from the Mac compositing a frame to it reaching the tablet's screen ([details](docs/RESULTS.md)).
 - **Installs its own tablet app.** The Mac app bundles the Android app and can install or update it over USB.
 - **Not tied to one tablet.** The tablet reports its resolution, size, refresh rate and decoders, and the
@@ -44,7 +44,7 @@ hardware and shows it pixel-for-pixel. Stylus and touch input go back over the s
 
 <table>
   <tr>
-    <td align="center" width="45%"><img src="docs/images/mac-menu.png" width="360" alt="Tab Display menu on the Mac"><br><sub>The Mac menu: status, live latency, display size, quality</sub></td>
+    <td align="center" width="45%"><img src="docs/images/mac-menu.png" width="360" alt="Tab Display menu on the Mac"><br><sub>Mac menu in a debug build</sub></td>
     <td align="center"><img src="docs/images/tablet-setup.png" width="460" alt="Setup guidance on the tablet"><br><sub>The tablet explains what to do when it isn't connected</sub></td>
   </tr>
 </table>
@@ -65,8 +65,14 @@ HEVC or H.264 decoder; a USB‑C cable that carries data.
 4. Plug the tablet in, then click **Connect** next to it in the menu. On the tablet, tick "Always open Tab
    Display" and tap OK. From then on it connects automatically whenever you plug it in.
 
-On the tablet, a three-finger tap toggles a latency HUD. The Mac menu's **Advanced** section has the
-refresh rate, idle text sharpening and a live latency chart with CSV export.
+Use **Stream resolution** to adjust the video size independently of the desktop layout.
+With both apps on 1.0.4, if the tablet cannot start any hardware decoder for the selected codec
+at that size, the Mac tries progressively smaller sizes and saves the new selection.
+If all sizes fail, switch between **H.264** and **HEVC** in the Mac menu.
+
+For the Lenovo TB361FU, try **H.264**, **90% height** and **60 Hz**. This sends 2560 × 1440
+and stretches it vertically to fill the 2560 × 1600 panel. **80%** sends 2048 × 1280 and
+reduces work for the decoder. Refresh rate and idle text sharpening are under **Advanced**.
 
 macOS shows its purple screen-recording indicator while the tablet is connected, because Tab Display
 captures its virtual display with ScreenCaptureKit.
@@ -76,7 +82,7 @@ captures its virtual display with ScreenCaptureKit.
 ```
 Mac                                                      Tablet
 CGVirtualDisplay → ScreenCaptureKit (NV12, GPU) ──┐
-                   VideoToolbox HEVC (hardware) ──┤  USB (Android Open Accessory, ~80 MB/s)
+                   VideoToolbox H.264 or HEVC ───┤  USB (Android Open Accessory, ~80 MB/s)
                                                   └──────────────► MediaCodec (hardware) → SurfaceView
 CGEvent tablet/mouse/scroll injection ◄──────────────────────────── stylus & touch (unbuffered)
 ```
@@ -86,8 +92,7 @@ CGEvent tablet/mouse/scroll injection ◄─────────────
 - **Transport:** Android Open Accessory over USB bulk endpoints, through a small framed protocol
   ([`protocol/spec.md`](protocol/spec.md)). It reconnects on replug, sleep/wake and app restarts.
 - **Latency:** the stream never queues. While the encoder is busy, only the newest frame is kept, and
-  the tablet presents each frame the moment it's decoded. Every stage is timestamped on a shared
-  clock (shown in the HUD and the latency window).
+  the tablet presents each frame the moment it's decoded. Debug builds include a latency HUD and chart.
 
 Measurements on an M3 MacBook Air with a Galaxy Tab S9, design decisions and experiments are in
 [`docs/RESULTS.md`](docs/RESULTS.md).

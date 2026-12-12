@@ -58,7 +58,7 @@ class MainActivity : Activity() {
             val now = System.currentTimeMillis()
             if (now - lastHudLog > 2000 && status.visibility != View.VISIBLE) {
                 lastHudLog = now
-                Log.i("TabDisplayHUD", text.replace('\n', '|'))
+                if (BuildConfig.DEBUG) Log.i("TabDisplayHUD", text.replace('\n', '|'))
             }
             main.postDelayed(this, 250)
         }
@@ -68,7 +68,7 @@ class MainActivity : Activity() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
-                    Log.i(TAG, "accessory detached")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "accessory detached")
                     NativeBridge.stopUsb()
                     lastMac = null
                     permissionDenied = false
@@ -114,7 +114,7 @@ class MainActivity : Activity() {
             background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 28f; setColor(0xE6B4560B.toInt()) }
             visibility = View.GONE
         }
-        hud = TextView(this).apply {
+        if (BuildConfig.DEBUG) hud = TextView(this).apply {
             setTextColor(Color.GREEN); setBackgroundColor(0xB0000000.toInt()); textSize = 13f
             typeface = android.graphics.Typeface.MONOSPACE; setPadding(16, 12, 16, 12)
             visibility = TextView.GONE
@@ -123,7 +123,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.BLACK)
             addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
             addView(status, FrameLayout.LayoutParams(-1, -1))
-            addView(hud, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+            if (BuildConfig.DEBUG) addView(hud, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
             addView(banner, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = 48 })
         })
         window.insetsController?.apply {
@@ -143,7 +143,7 @@ class MainActivity : Activity() {
             if (!connected) main.postDelayed({
                 if (!NativeBridge.hasUsbSession()) currentAccessory()?.let { openAccessory(it) }
             }, 300)
-            Log.i(TAG, "session state connected=$connected peer=$peer")
+            if (BuildConfig.DEBUG) Log.i(TAG, "session state connected=$connected peer=$peer")
         }
         registerReceiver(null, IntentFilter(ACTION_USB_STATE), RECEIVER_NOT_EXPORTED)?.let { applyUsbState(it) }
         registerReceiver(usbReceiver, IntentFilter().apply {
@@ -153,10 +153,9 @@ class MainActivity : Activity() {
         }, RECEIVER_NOT_EXPORTED)
 
         refreshStatus()
-        hudVisible = getPreferences(MODE_PRIVATE).getBoolean("hud", false)
+        if (BuildConfig.DEBUG) hudVisible = getPreferences(MODE_PRIVATE).getBoolean("hud", false)
         handleIntent(intent)
-        applyHud()
-        main.post(hudTick)
+        if (BuildConfig.DEBUG) main.post(hudTick)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -171,6 +170,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        NativeBridge.stateListener = null
         unregisterReceiver(usbReceiver)
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -178,7 +178,7 @@ class MainActivity : Activity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.hasExtra("hud")) {
+        if (BuildConfig.DEBUG && intent.hasExtra("hud")) {
             hudVisible = intent.getBooleanExtra("hud", false)
             applyHud()
         }
@@ -200,7 +200,7 @@ class MainActivity : Activity() {
             Log.w(TAG, "openAccessory failed")
             return
         }
-        Log.i(TAG, "opened accessory ${acc.manufacturer} ${acc.model} ${acc.version}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "opened accessory ${acc.manufacturer} ${acc.model} ${acc.version}")
         main.post { refreshStatus() }
         NativeBridge.startUsb(pfd.detachFd())
     }
@@ -208,7 +208,7 @@ class MainActivity : Activity() {
     private fun pickDisplayMode(): Int {
         val modes = display!!.supportedModes
         val best = modes.maxWithOrNull(compareBy({ it.physicalWidth * it.physicalHeight }, { it.refreshRate })) ?: return 0
-        Log.i(TAG, "display mode ${best.modeId}: ${best.physicalWidth}x${best.physicalHeight}@${best.refreshRate}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "display mode ${best.modeId}: ${best.physicalWidth}x${best.physicalHeight}@${best.refreshRate}")
         return best.modeId
     }
 
@@ -343,12 +343,14 @@ class DisplayView(
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        holder.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE, Surface.CHANGE_FRAME_RATE_ALWAYS)
+        display?.supportedModes?.maxOfOrNull { it.refreshRate }?.let { hz ->
+            holder.surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+        }
         NativeBridge.setSurface(holder.surface)
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        Log.i(TAG, "surface ${width}x$height")
+        if (BuildConfig.DEBUG) Log.i(TAG, "surface ${width}x$height")
         onSizeChanged(width, height)
     }
 
@@ -363,7 +365,7 @@ class DisplayView(
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) requestUnbufferedDispatch(e)
-        if (e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && e.pointerCount == 3 && !isPen(e)) onThreeFingerTap()
+        if (BuildConfig.DEBUG && e.actionMasked == MotionEvent.ACTION_POINTER_DOWN && e.pointerCount == 3 && !isPen(e)) onThreeFingerTap()
         if (isPen(e)) input.onPen(e) else input.onTouch(e)
         return true
     }

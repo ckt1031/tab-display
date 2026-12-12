@@ -37,6 +37,7 @@ Writers therefore append a header-only `NOP` message whenever a write's total le
 | BYE | 10 | both | `reason u32` |
 | DISPLAY_SIZE | 11 | tab→Mac | `width u32, height u32, width_mm u32, height_mm u32`: the tablet's video area changed (rotation, split screen, free-form resize). The Mac reshapes the virtual display, restarts capture/encode at the new size and sends a new CONFIG. |
 | DECODER_STATUS | 12 | tab→Mac | Optional UTF-8 report of decoder capabilities and initialization results for the current stream. Older hosts ignore it. |
+| CONFIG_REJECTED | 13 | tab→Mac | `codec u32, width u32, height u32, session_id u32` echoed from CONFIG when all hardware decoder attempts fail. The Mac may retry at a lower resolution. |
 
 Coordinates (`x`, `y`) are normalized 0–1 over the video area. Tilt X/Y are in −1…1 (macOS convention:
 +X right, +Y toward the bottom of the screen). Rotation is degrees.
@@ -47,5 +48,5 @@ Coordinates (`x`, `y`) are normalized 0–1 over the video area. Tilt X/Y are in
 2. Mac sends `CONFIG`, then starts streaming `VIDEO` beginning with a keyframe.
 3. Both sides send `PING` every 2 s. The clock offset (`remote − local`) is taken from the lowest-RTT
    sample of the last 8: `offset = ((t2 − t1) + (t3 − t4)) / 2`.
-4. Tablet sends `FRAME_STATS` per displayed frame and `KEYFRAME_REQUEST` on decoder error or seq gap.
+4. The tablet sends `CONFIG_REJECTED` if decoder setup fails and `KEYFRAME_REQUEST` on a decoder error or sequence gap. Debug builds also send `DECODER_STATUS` during setup and `FRAME_STATS` per displayed frame.
 5. Either side sends `BYE` before closing.

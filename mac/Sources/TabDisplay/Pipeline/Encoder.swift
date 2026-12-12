@@ -27,7 +27,7 @@ enum CodecPreference: String, CaseIterable {
         case .h264: return .h264
         case .auto:
             // H.264 low-latency encoding performs better on 60 Hz tablets.
-            switch ProcessInfo.processInfo.environment["TD_CODEC"] {
+            switch debugEnvironment["TD_CODEC"] {
             case "hevc": return .hevc
             case "h264": return .h264
             default: return peer.refresh < 61 ? .h264 : .hevc
@@ -57,7 +57,9 @@ final class Encoder {
     private var frameIndex: Int64 = 0
     private var currentCap = 0
     /// Pure hardware encode time (submit → output), ms.
+#if DEBUG
     let encodeDuration = SampleWindow()
+#endif
 
     init(codec: CodecChoice, width: Int, height: Int, fps: Int, bitrate: Int, lowLatencyRC: Bool = false) throws {
         self.codec = codec
@@ -70,7 +72,7 @@ final class Encoder {
                                             compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &s)
         guard st == noErr, let s else { throw NSError(domain: "Encoder", code: Int(st), userInfo: [NSLocalizedDescriptionKey: "VTCompressionSessionCreate failed (\(st))"]) }
         session = s
-        let env = ProcessInfo.processInfo.environment
+        let env = debugEnvironment
         set(kVTCompressionPropertyKey_RealTime, env["TD_REALTIME"] != "0")
         set(kVTCompressionPropertyKey_AllowFrameReordering, false)
         set(kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, true)
@@ -115,8 +117,9 @@ final class Encoder {
     }
 
     private var loggedBuffer = false
+#if DEBUG
     private var lastYStats: Int64 = 0
-    private static let yStats = ProcessInfo.processInfo.environment["TD_YSTATS"] == "1"
+    private static let yStats = debugEnvironment["TD_YSTATS"] == "1"
 
     /// Debug: Y plane range of the captured frame (reads pixels on the CPU; TD_YSTATS=1 only).
     private func logYRange(_ pb: CVPixelBuffer) {
@@ -132,29 +135,41 @@ final class Encoder {
         Log.info("encoder input Y range: \(lo)...\(hi)")
     }
 
+#endif
     func encode(_ pb: CVPixelBuffer, displayNs: Int64, callbackNs: Int64, keyframe: Bool, refinement: Bool) {
         guard let s = session else { return }
+#if DEBUG
         if Encoder.yStats { logYRange(pb) }
         if !loggedBuffer {
             loggedBuffer = true
             let fmt = CVPixelBufferGetPixelFormatType(pb)
             Log.info("encoder input: \(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb)) fmt=\(String(format: "%08x", fmt)) bpr=\(CVPixelBufferGetBytesPerRowOfPlane(pb, 0)) iosurface=\(CVPixelBufferGetIOSurface(pb) != nil)")
         }
+#endif
         let props: CFDictionary? = keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         frameIndex += 1
         let pts = CMTime(value: frameIndex, timescale: CMTimeScale(fps))
         let codec = self.codec
+#if DEBUG
         let submitted = nowNs()
-        VTCompressionSessionEncodeFrame(s, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid, frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sb in
+#endif
+        let result = VTCompressionSessionEncodeFrame(s, imageBuffer: pb, presentationTimeStamp: pts, duration: .invalid, frameProperties: props, infoFlagsOut: nil) { [weak self] status, _, sb in
             let done = nowNs()
+#if DEBUG
             self?.encodeDuration.add(Double(done - submitted) / 1e6)
             if Encoder.verify, let sb { self?.verifyDecode(sb) }
+#endif
             guard status == noErr, let sb, let data = Encoder.annexB(sb, codec: codec) else {
                 Log.info("encoder: frame failed (\(status))")
                 self?.onOutput?(EncodedFrame(annexB: Data(), keyframe: false, refinement: refinement, displayNs: displayNs, callbackNs: callbackNs, encodedNs: done))
                 return
             }
             self?.onOutput?(EncodedFrame(annexB: data.0, keyframe: data.1, refinement: refinement, displayNs: displayNs, callbackNs: callbackNs, encodedNs: done))
+        }
+        // Synchronous rejection does not produce an output callback. Return the in-flight slot.
+        if result != noErr {
+            onOutput?(EncodedFrame(annexB: Data(), keyframe: false, refinement: refinement,
+                                   displayNs: displayNs, callbackNs: callbackNs, encodedNs: nowNs()))
         }
     }
 
@@ -165,9 +180,10 @@ final class Encoder {
 
     deinit { invalidate() }
 
+#if DEBUG
     // MARK: debug: decode our own keyframes on the Mac and report the Y range (TD_VERIFY=1)
 
-    private static let verify = ProcessInfo.processInfo.environment["TD_VERIFY"] == "1"
+    private static let verify = debugEnvironment["TD_VERIFY"] == "1"
     private var verifier: VTDecompressionSession?
     private var lastVerify: Int64 = 0
 
@@ -195,6 +211,7 @@ final class Encoder {
         if st != noErr { Log.info("verify: decode call \(st)") }
     }
 
+#endif
     private static let startCode: [UInt8] = [0, 0, 0, 1]
     private static var loggedFormat = false
 

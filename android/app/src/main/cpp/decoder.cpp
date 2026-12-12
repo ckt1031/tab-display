@@ -9,9 +9,13 @@ namespace {
 
 // Experiment knobs: `adb shell setprop debug.tabdisplay.<name> <int>` (-1 = unset).
 int prop(const char* name) {
+#ifdef NDEBUG
+    return -1;
+#else
     char key[PROP_NAME_MAX], v[PROP_VALUE_MAX] = {};
     snprintf(key, sizeof key, "debug.tabdisplay.%s", name);
     return __system_property_get(key, v) > 0 ? atoi(v) : -1;
+#endif
 }
 
 // Returns the byte offset where the leading parameter-set NAL units (VPS/SPS/PPS or SPS/PPS) end.

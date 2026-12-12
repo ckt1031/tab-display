@@ -24,5 +24,7 @@ let package = Package(
                 .linkedFramework("VideoToolbox"),
             ]
         ),
+        .testTarget(name: "TabDisplayTests", dependencies: ["TabDisplay"],
+                    linkerSettings: [.unsafeFlags(["-L\(root)/Vendor/libusb", "-Xlinker", "-rpath", "-Xlinker", "\(root)/Vendor/libusb"])]),
     ]
 )

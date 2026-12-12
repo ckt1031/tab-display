@@ -12,12 +12,6 @@ struct SessionConfig {
     var idleRefinement: Bool
 }
 
-/// One connected tablet: virtual display → capture → encode → transport, plus input and stats.
-///
-/// Threads: capture callbacks (capture queue), encoder output (VideoToolbox), transport writer
-/// and reader. Frames never queue: while the encoder or link is busy, only the newest captured
-/// frame is kept (mailbox) and older ones are dropped before encoding, so the reference chain
-/// stays intact.
 /// What the tablet told us about itself in HELLO.
 struct Peer {
     var name = "Tablet"
@@ -29,13 +23,24 @@ struct Peer {
     var protocolVersion: UInt32 = Proto.version
 }
 
+/// One connected tablet: virtual display → capture → encode → transport, plus input and stats.
+///
+/// Threads: capture callbacks (capture queue), encoder output (VideoToolbox), transport writer
+/// and reader. Frames never queue: while the encoder or link is busy, only the newest captured
+/// frame is kept (mailbox) and older ones are dropped before encoding, so the reference chain
+/// stays intact.
 final class StreamSession {
     let transport: Transport
     private(set) var config: SessionConfig
+#if DEBUG
     let stats = Stats()
+    let clock = ClockSync()
+#endif
     let injector = InputInjector()
-    let clock = ClockSync()  // offset = tablet − mac
     var onEnded: ((String) -> Void)?
+    let sessionID = UInt32.random(in: .min ... .max)
+    var onScaleRejected: (@MainActor (StreamScale, StreamScale?) -> Void)?
+    var onPanelChange: (@MainActor () -> Void)?
     var onPeer: ((String) -> Void)?
 
     private var display: VirtualDisplay?
@@ -49,7 +54,7 @@ final class StreamSession {
     private var inFlight = 0  // frames submitted to VideoToolbox, not yet output
     /// VideoToolbox waits on the capture's GPU fence before encoding; two frames in flight let
     /// that wait overlap the previous encode so the pipeline sustains 120 fps.
-    private let maxInFlight = Int(ProcessInfo.processInfo.environment["TD_INFLIGHT"] ?? "") ?? 2
+    private let maxInFlight = Int(debugEnvironment["TD_INFLIGHT"] ?? "") ?? 2
     /// Frames in the encoder plus video still queued or being written count against the same
     /// budget, so an encode can overlap the previous frame's transfer (e.g. a large refinement
     /// frame when motion resumes) while a slow link still never builds a queue.
@@ -94,23 +99,24 @@ final class StreamSession {
 
         // Only bring up the virtual display once the tablet app is actually there, so retries
         // against a closed app don't make a display flicker in and out.
-        let answered = await withTaskGroup(of: Bool.self) { group in
-            group.addTask { @MainActor in await withCheckedContinuation { c in
-                if self.peerSeen { c.resume() } else { self.helloContinuation = c }
-            }; return true }
-            group.addTask { try? await Task.sleep(nanoseconds: 5_000_000_000); return false }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
+        // A cancelled task group would still wait for a suspended continuation.
+        let timeout = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+            self?.helloContinuation?.resume()
+            self?.helloContinuation = nil
         }
-        if !answered {
-            helloContinuation?.resume()
-            helloContinuation = nil
+        if !peerSeen && !ended {
+            await withCheckedContinuation { helloContinuation = $0 }
+        }
+        timeout.cancel()
+        if !peerSeen && !ended {
             throw NSError(domain: "Session", code: 2, userInfo: [NSLocalizedDescriptionKey: "tablet app not responding"])
         }
         if ended { throw NSError(domain: "Session", code: 3, userInfo: [NSLocalizedDescriptionKey: "connection closed"]) }
-        if let mb = ProcessInfo.processInfo.environment["TD_THROUGHPUT_MB"].flatMap(Int.init) { await throughputTest(mb) }
+#if DEBUG
+        if let mb = debugEnvironment["TD_THROUGHPUT_MB"].flatMap(Int.init) { await throughputTest(mb) }
 
+#endif
         let p = peer
         guard let vd = VirtualDisplay(name: p.name, panel: p.panel, sizeMm: p.sizeMm, mode: config.mode, refresh: displayRate) else {
             throw NSError(domain: "Session", code: 1, userInfo: [NSLocalizedDescriptionKey: "could not create the virtual display"])
@@ -122,12 +128,16 @@ final class StreamSession {
 
         let id = vd.displayID
         injector.displayBounds = { CGDisplayBounds(id) }
+#if DEBUG
         injector.toLocalNs = { [clock] t in clock.valid ? t - clock.offset : nil }
+#endif
 
         capture.onFrame = { [weak self] in self?.captured($0) }
         capture.onIdle = { [weak self] in self?.idle() }
         capture.onStop = { [weak self] err in DispatchQueue.main.async { self?.stop(reason: "capture stopped: \(err.localizedDescription)", sendBye: true) } }
-        try await capture.start(displayID: vd.displayID, width: size.w, height: size.h, fps: config.refresh)
+        try await capture.start(displayID: vd.displayID, width: size.w, height: size.h, fps: config.refresh,
+                                preservesAspectRatio: config.streamScale.preservesAspectRatio)
+        guard !ended else { capture.stop(); return }
         startPings()
         streamReady = true
         applyPendingStreamChanges()
@@ -138,7 +148,7 @@ final class StreamSession {
     private func installEncoder(for panel: (w: Int, h: Int)) throws {
         let codec = config.codecPreference.resolve(for: peer)
         let enc = try Encoder(codec: codec, width: panel.w, height: panel.h, fps: config.refresh, bitrate: config.bitrate,
-                              lowLatencyRC: codec == .h264 && ProcessInfo.processInfo.environment["TD_LLRC"] != "0")
+                              lowLatencyRC: codec == .h264 && debugEnvironment["TD_LLRC"] != "0")
         enc.setFrameCap(config.frameCapBytes)
         let old: Encoder? = lock.withLock {
             encoderGeneration += 1
@@ -160,6 +170,7 @@ final class StreamSession {
     private var reconfiguring = false
 
     private var streamReady = false
+    private var pendingRefresh: Int?
     private var pendingScale: StreamScale?
     private var pendingCodec: CodecPreference?
 
@@ -177,7 +188,7 @@ final class StreamSession {
 
     @MainActor
     private func applyPendingStreamChanges() {
-        guard streamReady, !reconfiguring, !ended, pendingResize != nil || pendingScale != nil || pendingCodec != nil else { return }
+        guard streamReady, !reconfiguring, !ended, pendingResize != nil || pendingScale != nil || pendingCodec != nil || pendingRefresh != nil else { return }
         Task { @MainActor in
             guard !reconfiguring, !ended, let display else { return }
             let p = peer
@@ -185,6 +196,9 @@ final class StreamSession {
             let mm = pendingResize?.mm ?? p.sizeMm
             let scale = pendingScale ?? config.streamScale
             let preference = pendingCodec ?? config.codecPreference
+            let refresh = pendingRefresh ?? config.refresh
+            let rateChanged = refresh != config.refresh
+            pendingRefresh = nil
             pendingCodec = nil
             pendingResize = nil
             pendingScale = nil
@@ -193,10 +207,11 @@ final class StreamSession {
             peerLock.withLock {
                 _peer.panel = panel
                 _peer.sizeMm = mm
+                config.refresh = refresh
                 config.streamScale = scale
                 config.codecPreference = preference
             }
-            guard sizeChanged || codecChanged else { return }
+            guard sizeChanged || codecChanged || rateChanged else { return }
             reconfiguring = true
             defer {
                 reconfiguring = false
@@ -208,16 +223,22 @@ final class StreamSession {
                 try installEncoder(for: size)
                 if panel != p.panel {
                     Log.info("tablet video area changed to \(panel.w)×\(panel.h)")
+                    onPanelChange?()
                     display.reshape(panel: panel, mode: config.mode, refresh: displayRate)
+                } else if rateChanged {
+                    display.apply(mode: config.mode, refresh: displayRate)
                 }
                 sendConfig()
-                try await capture.start(displayID: display.displayID, width: size.w, height: size.h, fps: config.refresh)
+                try await capture.start(displayID: display.displayID, width: size.w, height: size.h, fps: config.refresh,
+                                        preservesAspectRatio: scale.preservesAspectRatio)
+                if ended { capture.stop() }
             } catch {
                 stop(reason: "stream change failed: \(error.localizedDescription)")
             }
         }
     }
 
+#if DEBUG
     /// Link probe: pushes `mb` × 1 MiB NOP messages and logs the sustained link rate.
     @MainActor
     private func throughputTest(_ mb: Int) async {
@@ -232,6 +253,7 @@ final class StreamSession {
         Log.info(String(format: "throughput: %d MiB in %.2f s = %.0f MB/s (%.0f Mbps)", mb, secs, Double(transport.bytesWritten - b0) / secs / 1e6, Double(transport.bytesWritten - b0) * 8 / secs / 1e6))
     }
 
+#endif
     @MainActor
     func stop(reason: String, sendBye: Bool = true) {
         guard !ended else { return }
@@ -259,16 +281,18 @@ final class StreamSession {
 
     @MainActor
     func update(mode: DisplayMode, refresh: Int) {
-        guard mode != config.mode || refresh != config.refresh else { return }
-        let rateChanged = refresh != config.refresh
-        config.mode = mode
-        config.refresh = refresh
-        Log.info("display mode → \(mode.rawValue), \(refresh) Hz")
-        display?.apply(mode: mode, refresh: displayRate)
-        if rateChanged && display != nil {
-            sendConfig()
-            requestKeyframe()
+        if mode != config.mode {
+            config.mode = mode
+            display?.apply(mode: mode, refresh: displayRate)
         }
+        if refresh != (pendingRefresh ?? config.refresh) {
+            pendingRefresh = refresh
+            applyPendingStreamChanges()
+        }
+    }
+
+    func updateIdleRefinement(_ enabled: Bool) {
+        lock.withLock { config.idleRefinement = enabled }
     }
 
     func updateBitrate(_ bps: Int) {
@@ -285,7 +309,7 @@ final class StreamSession {
 
     private func sendHello(reply: Bool = false) {
         var w = Writer()
-        w.u32(Proto.version); w.u32(0); w.u32(0); w.f32(Float(config.refresh))
+        w.u32(Proto.version); w.u32(0); w.u32(0); w.f32(peerLock.withLock { Float(config.refresh) })
         w.u32(UInt32(CodecMask.hevc | CodecMask.h264)); w.u32(0)
         let name = Data((Host.current().localizedName ?? "Mac").utf8.prefix(200))
         w.u16(UInt16(name.count)); w.bytes(name)
@@ -297,11 +321,11 @@ final class StreamSession {
 
     private func sendConfig() {
         var w = Writer()
-        let (size, codec) = peerLock.withLock {
-            (config.streamScale.size(for: _peer.panel), config.codecPreference.resolve(for: _peer))
+        let (size, codec, refresh) = peerLock.withLock {
+            (config.streamScale.size(for: _peer.panel), config.codecPreference.resolve(for: _peer), config.refresh)
         }
         w.u32(UInt32(codec.rawValue)); w.u32(UInt32(size.w)); w.u32(UInt32(size.h))
-        w.u32(UInt32(config.refresh)); w.u32(Capture.fullRange ? 1 : 0); w.u32(UInt32(truncatingIfNeeded: ObjectIdentifier(self).hashValue))
+        w.u32(UInt32(refresh)); w.u32(Capture.fullRange ? 1 : 0); w.u32(sessionID)
         transport.send(control(MsgType.config, w.data))
     }
 
@@ -319,26 +343,44 @@ final class StreamSession {
         pingTimer = t
     }
 
-    private func handle(_ m: Message) {
+    func handle(_ m: Message) {
         switch m.type {
         case MsgType.pen:
             injector.handlePen(m.payload)
         case MsgType.touch:
             injector.handleTouch(m.payload)
+#if DEBUG
         case MsgType.frameStats:
             var r = Reader(m.payload)
             let seq = r.u32(), recv = r.i64(), decoded = r.i64(), rendered = r.i64()
             stats.frameStats(seq: seq, recv: recv, decoded: decoded, rendered: rendered, offset: clock.valid ? clock.offset : nil)
+#endif
         case MsgType.ping:
             var r = Reader(m.payload)
             var w = Writer(); w.i64(r.i64()); w.i64(m.recvNs); w.i64(nowNs())
             transport.send(control(MsgType.pong, w.data))
+#if DEBUG
         case MsgType.pong:
             var r = Reader(m.payload)
             clock.add(t1: r.i64(), t2: r.i64(), t3: r.i64(), t4: m.recvNs)
         case MsgType.decoderStatus:
             let status = String(decoding: m.payload.prefix(512), as: UTF8.self)
             Log.info("tablet decoder: \(status.components(separatedBy: .newlines).joined(separator: " "))")
+#endif
+        case MsgType.configRejected:
+            guard m.payload.count == 16 else { return }
+            var r = Reader(m.payload)
+            let codec = r.u32(), width = Int(r.u32()), height = Int(r.u32())
+            guard r.u32() == sessionID else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.ended, self.pendingResize == nil, self.pendingScale == nil,
+                      self.pendingCodec == nil, self.pendingRefresh == nil else { return }
+                let peer = self.peer
+                let scale = self.config.streamScale
+                guard scale.size(for: peer.panel) == (width, height),
+                      UInt32(self.config.codecPreference.resolve(for: peer).rawValue) == codec else { return }
+                self.onScaleRejected?(scale, scale.fallback(for: peer.panel))
+            }
         case MsgType.keyframeRequest:
             var r = Reader(m.payload)
             Log.info("keyframe requested by tablet (reason \(r.u32()))")
@@ -356,7 +398,7 @@ final class StreamSession {
                 DispatchQueue.main.async { self.stop(reason: version > Proto.version ? "incompatible: update Tab Display on this Mac" : "incompatible: update Tab Display on the tablet") }
                 return
             }
-            if !peerSeen && w >= 320 && h >= 200 {
+            if !peerSeenOnce && w >= 320 && h >= 200 {
                 // Even dimensions for 4:2:0; cap at what hardware encoders/decoders commonly handle.
                 let scale = min(1, 4096 / Double(max(w, h)))
                 let pw = Int(Double(w) * scale) & ~1, ph = Int(Double(h) * scale) & ~1
@@ -381,7 +423,7 @@ final class StreamSession {
         case MsgType.displaySize:
             var r = Reader(m.payload)
             let w = Int(r.u32()), h = Int(r.u32()), mm = (w: Int(r.u32()), h: Int(r.u32()))
-            guard w >= 200, h >= 200 else { return }
+            guard (200...4096).contains(w), (200...4096).contains(h) else { return }
             DispatchQueue.main.async {
                 self.pendingResize = (w, h, mm)
                 self.applyPendingStreamChanges()
@@ -453,9 +495,12 @@ final class StreamSession {
     }
 
     private func encoded(_ f: EncodedFrame, generation: Int) {
-        if lock.withLock({ generation != encoderGeneration }) { return }
+        // Enqueue before a replacement encoder can publish its CONFIG.
+        lock.lock()
+        guard generation == encoderGeneration else { lock.unlock(); return }
         if !f.annexB.isEmpty {
-            lock.lock(); let seq = videoSeq; videoSeq &+= 1; lock.unlock()
+            let seq = videoSeq
+            videoSeq &+= 1
             var flags: UInt8 = 0
             if f.keyframe { flags |= VideoFlag.keyframe }
             if f.refinement { flags |= VideoFlag.refinement }
@@ -463,12 +508,13 @@ final class StreamSession {
             msg.append(f.annexB)
             var w = Writer(capacity: 16); w.i64(f.callbackNs); w.i64(f.encodedNs)
             msg.append(w.data)
+#if DEBUG
             stats.sent(seq: seq, frame: f, bytes: msg.count)
+#endif
             transport.send(msg, isVideo: true)
         } else {
-            lock.lock(); forceKeyframe = true; lock.unlock()
+            forceKeyframe = true
         }
-        lock.lock()
         inFlight -= 1
         lock.unlock()
         pump()
@@ -512,7 +558,7 @@ final class StreamSession {
         let now = nowNs()
         encoder?.setFrameCap(config.frameCapBytes * 3)
         // First pass brings text close to the source, second nearly lossless.
-        encoder?.setMaxQP(refinementsLeft == 1 ? Int(ProcessInfo.processInfo.environment["TD_REFINE_QP1"] ?? "") ?? 24 : Int(ProcessInfo.processInfo.environment["TD_REFINE_QP2"] ?? "") ?? 16)
+        encoder?.setMaxQP(refinementsLeft == 1 ? Int(debugEnvironment["TD_REFINE_QP1"] ?? "") ?? 24 : Int(debugEnvironment["TD_REFINE_QP2"] ?? "") ?? 16)
         startEncodeLocked(CapturedFrame(pixelBuffer: f.pixelBuffer, displayNs: now, callbackNs: now, dirtyFraction: 0), refinement: true)
     }
 }

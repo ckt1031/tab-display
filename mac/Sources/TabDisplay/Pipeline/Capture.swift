@@ -19,9 +19,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private let queue = DispatchQueue(label: "capture", qos: .userInteractive)
     private var width = 0, height = 0
     /// Full-range NV12 unless TD_VIDEORANGE=1 (fallback if the tablet mishandles the range flag).
-    static let fullRange = ProcessInfo.processInfo.environment["TD_VIDEORANGE"] != "1"
+    static let fullRange = debugEnvironment["TD_VIDEORANGE"] != "1"
 
-    func start(displayID: CGDirectDisplayID, width: Int, height: Int, fps: Int) async throws {
+    func start(displayID: CGDirectDisplayID, width: Int, height: Int, fps: Int, preservesAspectRatio: Bool) async throws {
         self.width = width
         self.height = height
         var scDisplay: SCDisplay?
@@ -36,6 +36,9 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         let cfg = SCStreamConfiguration()
         cfg.width = width
         cfg.height = height
+        // Height-only scaling squeezes the whole desktop into the encoded frame.
+        // Android stretches it back to the dimensions of the tablet surface.
+        cfg.preservesAspectRatio = preservesAspectRatio
         cfg.pixelFormat = Capture.fullRange ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         cfg.colorSpaceName = CGColorSpace.sRGB
         cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2

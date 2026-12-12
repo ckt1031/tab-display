@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 
 /// Dev fallback: TCP to the tablet through `adb forward tcp:7878 tcp:7878`.
@@ -59,3 +60,4 @@ final class TCPTransport: Transport {
     override func rawClose() { Darwin.shutdown(fd, SHUT_RDWR) }
     override func rawFinalize() { Darwin.close(fd) }
 }
+#endif

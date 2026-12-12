@@ -13,7 +13,14 @@ private let timebase: mach_timebase_info_data_t = {
 /// Converts mach absolute time units (e.g. `SCStreamFrameInfo.displayTime`) to nanoseconds.
 @inline(__always) func machToNs(_ t: UInt64) -> Int64 { Int64(t * UInt64(timebase.numer) / UInt64(timebase.denom)) }
 
+#if DEBUG
+let debugEnvironment = ProcessInfo.processInfo.environment
+#else
+let debugEnvironment: [String: String] = [:]
+#endif
+
 enum Log {
+#if DEBUG
     private static let queue = DispatchQueue(label: "log")
     private static let file: FileHandle? = {
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TabDisplay.log")
@@ -33,6 +40,9 @@ enum Log {
             file?.write(line.data(using: .utf8)!)
         }
     }
+#else
+    static func info(_ message: @autoclosure () -> String) {}
+#endif
 }
 
 /// Raises the calling thread to a fixed high priority (time-constraint scheduling is overkill here).

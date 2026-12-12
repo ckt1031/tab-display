@@ -52,12 +52,27 @@ if [[ $SKIP_APK == 0 ]]; then
     if [[ -z "${JAVA_HOME:-}" ]]; then
         if [ -d "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home" ]; then
             export JAVA_HOME="/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home"
-        else
+        elif [[ "${commands[java]:-}" == "/usr/bin/java" && -d "/Applications/Android Studio.app/Contents/jbr/Contents/Home" ]]; then
             export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
         fi
     fi
-    if (cd ../android && ./gradlew -q assembleRelease); then echo "built Android APK"
-    else echo "warning: Android build failed; bundling the previous APK if any"; fi
+    if [[ -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" && ! -f ../android/local.properties && -d /opt/homebrew/share/android-commandlinetools/platforms ]]; then
+        export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
+    fi
+    (cd ../android && ./gradlew -q assembleRelease)
+    echo "built Android APK"
+fi
+if [[ -f "$APK" ]]; then
+    python3 - "$APK" "$VERSION" <<'PYTHON'
+import json, pathlib, sys
+apk = pathlib.Path(sys.argv[1])
+metadata = json.loads(apk.with_name("output-metadata.json").read_text())
+if not any(e["outputFile"] == apk.name and e["versionName"] == sys.argv[2] for e in metadata["elements"]):
+    sys.exit("APK version mismatch. Rebuild without --skip-apk.")
+PYTHON
+elif [[ $SKIP_APK == 0 ]]; then
+    echo "Missing release APK" >&2
+    exit 1
 fi
 # Keep local paths out of the binary: project-relative file paths, and no debug map (stripped below).
 ROOT=$(cd .. && pwd)
@@ -73,7 +88,9 @@ cp .build/release/TabDisplay "$APP/Contents/MacOS/TabDisplay"
 strip -S -x "$APP/Contents/MacOS/TabDisplay"  # debug symbols reference build paths on this machine
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 cp Vendor/libusb/libusb-1.0.0.dylib "$APP/Contents/Frameworks/"
-if [[ -f $APK ]]; then cp "$APK" "$APP/Contents/Resources/TabDisplay.apk"
+if [[ -f $APK ]]; then
+    cp "$APK" "$APP/Contents/Resources/TabDisplay.apk"
+    cp "$APK" "dist/TabDisplay-$VERSION.apk"
 else echo "warning: no Android APK; the menu won't offer to install the tablet app"; fi
 {
     echo "Tab Display includes libusb 1.0.29 (https://libusb.info), dynamically linked as"
@@ -151,7 +168,7 @@ if [[ -n "${NOTARY_PROFILE:-}" && -n "${SIGN_IDENTITY:-}" ]]; then
 fi
 DMG="dist/TabDisplay-$VERSION.dmg"
 STAGE=$(mktemp -d)
-cp -R "$APP" "$STAGE/"
+ditto "$APP" "$STAGE/Tab Display.app"
 ln -s /Applications "$STAGE/Applications"
 rm -f "$DMG"
 hdiutil create -volname "Tab Display" -srcfolder "$STAGE" -format UDZO -fs HFS+ "$DMG" >/dev/null

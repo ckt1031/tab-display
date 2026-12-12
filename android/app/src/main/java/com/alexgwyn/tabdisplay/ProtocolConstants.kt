@@ -23,6 +23,7 @@ object MsgType {
     const val BYE = 10
     const val DISPLAY_SIZE = 11
     const val DECODER_STATUS = 12
+    const val CONFIG_REJECTED = 13
 }
 
 object VideoFlag {

@@ -12,9 +12,11 @@ struct TabDisplayApp: App {
         }
         .menuBarExtraStyle(.window)
 
+#if DEBUG
         Window("Tab Display Latency", id: "latency") {
             LatencyView(model: model)
         }
+#endif
     }
 
     private var isConnected: Bool {

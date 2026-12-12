@@ -23,6 +23,7 @@ enum MsgType {
     static let bye: UInt8 = 10
     static let displaySize: UInt8 = 11
     static let decoderStatus: UInt8 = 12
+    static let configRejected: UInt8 = 13
 }
 
 enum VideoFlag {

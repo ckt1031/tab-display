@@ -24,6 +24,7 @@ constexpr uint8_t FRAME_STATS = 9;
 constexpr uint8_t BYE = 10;
 constexpr uint8_t DISPLAY_SIZE = 11;
 constexpr uint8_t DECODER_STATUS = 12;
+constexpr uint8_t CONFIG_REJECTED = 13;
 }
 
 namespace VideoFlag {
